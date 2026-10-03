@@ -63,7 +63,7 @@ def _resolver(norma: str | None, tipo: str | None, numero: str | None, ano: str 
         raise F.ErroLegislacao(f"Não reconheci '{norma}'. Use 'Lei 6.404/1976', 'LC 123/2006' ou tipo, número e ano.")
     if not (tipo and ano):
         raise F.ErroLegislacao("Informe 'norma' (ex.: 'Lei 6.404/1976' ou 'código civil') ou tipo, número e ano.")
-    return tipo, (numero or "").replace(".", ""), ano
+    return tipo, str(numero or "").replace(".", ""), str(ano)
 
 
 NormaArg = Annotated[str | None, Field(description="A norma por extenso ou apelido: 'Lei 6.404/1976', 'LC 123/2006', 'Decreto-Lei 5.452/1943', 'código civil', 'lei das sa', 'clt', 'constituição'.")]
@@ -71,13 +71,14 @@ NormaArg = Annotated[str | None, Field(description="A norma por extenso ou apeli
 
 @server.tool(annotations=SO_LEITURA, meta={"anthropic/maxResultSizeChars": 120000})
 async def legislacao_artigo(
-    artigo: Annotated[str, Field(description="Número do artigo: '116', '1.033', '1033', '116-A'.")],
+    artigo: Annotated[str | int, Field(description="Número do artigo: '116', '1.033', '1033', '116-A'.")],
     norma: NormaArg = None,
-    tipo: Tipo | None = None, numero: str | None = None, ano: str | None = None,
+    tipo: Tipo | None = None, numero: str | int | None = None, ano: str | int | None = None,
     com_alteracoes: bool = True,
 ) -> str:
     """Redação de um artigo de lei federal pelo texto compilado do Planalto, com parágrafos, incisos e alíneas, e com o texto anterior ou revogado marcado entre [[ ]]; e, pelo Senado, as normas que alteraram aquele artigo. Use sempre que for citar ou interpretar um dispositivo: a redação vem da fonte oficial, não de memória."""
     try:
+        artigo = str(artigo)
         t, n, a = _resolver(norma, tipo, numero, ano)
         url, texto = await F.texto_planalto(t, n, a)
         bloco = F.extrair_artigo(texto, artigo.replace(".", "") if artigo.replace(".", "").isdigit() else artigo)
@@ -100,7 +101,7 @@ async def legislacao_artigo(
 @server.tool(annotations=SO_LEITURA)
 async def legislacao_norma(
     norma: NormaArg = None,
-    tipo: Tipo | None = None, numero: str | None = None, ano: str | None = None,
+    tipo: Tipo | None = None, numero: str | int | None = None, ano: str | int | None = None,
 ) -> str:
     """Ficha de uma norma federal pelo Senado: nome oficial, ementa, data, apelidos, publicação no DOU, quantas normas posteriores a atingiram, e o endereço do texto no Planalto. Use para confirmar número, data e ementa antes de citar."""
     try:
@@ -126,7 +127,7 @@ async def legislacao_norma(
 @server.tool(annotations=SO_LEITURA)
 async def legislacao_alteracoes(
     norma: NormaArg = None,
-    tipo: Tipo | None = None, numero: str | None = None, ano: str | None = None,
+    tipo: Tipo | None = None, numero: str | int | None = None, ano: str | int | None = None,
     artigo: Annotated[str | None, Field(description="Restringe ao artigo, ex.: '116'.")] = None,
     limite: Annotated[int, Field(ge=1, le=200)] = 50,
 ) -> str:
