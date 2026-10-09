@@ -16,10 +16,26 @@ from typing import Annotated, Any, Literal
 
 from mcp.server import MCPServer
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from . import __version__
 from . import fontes as F
+
+
+
+def _como_texto(valor: object) -> object:
+    """O cliente MCP converte "1033" em inteiro e "1.033" em decimal antes de enviar; o servidor
+    aceita o inteiro e recusa o decimal com instrução clara, porque 1.050 viraria 1.05 (09/10/2026)."""
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, int):
+        return str(valor)
+    if isinstance(valor, float):
+        raise ValueError("artigo com ponto foi convertido em decimal pelo cliente; envie como texto sem ponto ('1033')")
+    return valor
+
+
+Artigo = Annotated[str | int, BeforeValidator(_como_texto)]
 
 server = MCPServer(
     name="legislacao",
@@ -71,7 +87,7 @@ NormaArg = Annotated[str | None, Field(description="A norma por extenso ou apeli
 
 @server.tool(annotations=SO_LEITURA, meta={"anthropic/maxResultSizeChars": 120000})
 async def legislacao_artigo(
-    artigo: Annotated[str | int, Field(description="Número do artigo: '116', '1.033', '1033', '116-A'.")],
+    artigo: Annotated[Artigo, Field(description="Número do artigo: '116', '1.033', '1033', '116-A'.")],
     norma: NormaArg = None,
     tipo: Tipo | None = None, numero: str | int | None = None, ano: str | int | None = None,
     com_alteracoes: bool = True,
@@ -128,7 +144,7 @@ async def legislacao_norma(
 async def legislacao_alteracoes(
     norma: NormaArg = None,
     tipo: Tipo | None = None, numero: str | int | None = None, ano: str | int | None = None,
-    artigo: Annotated[str | None, Field(description="Restringe ao artigo, ex.: '116'.")] = None,
+    artigo: Annotated[Artigo | None, Field(description="Restringe ao artigo, ex.: '116'.")] = None,
     limite: Annotated[int, Field(ge=1, le=200)] = 50,
 ) -> str:
     """Histórico das normas posteriores que alteraram, revogaram, regulamentaram ou se correlacionam com uma norma federal (ou com um artigo dela), segundo o Senado, com os dispositivos atingidos. Use para saber desde quando vale uma redação ou se houve revogação."""
