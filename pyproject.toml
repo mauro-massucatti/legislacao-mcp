@@ -1,7 +1,7 @@
 [project]
 name = "legislacao-mcp"
 version = "0.1.0"
-description = "Servidor MCP de legislação federal: ficha e histórico de alterações pelo Senado e texto compilado pelo Planalto"
+description = "Servidor MCP de legislação federal: texto compilado pelo Planalto, alterações pelo Senado e histórico legislativo pela Câmara e pelo Senado"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }

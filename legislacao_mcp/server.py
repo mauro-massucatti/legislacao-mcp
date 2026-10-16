@@ -20,6 +20,8 @@ from pydantic import BeforeValidator, Field
 
 from . import __version__
 from . import fontes as F
+from . import historico as H
+from .tarefas import Gestor
 
 
 
@@ -44,11 +46,16 @@ server = MCPServer(
         "Legislação federal pela fonte oficial. legislacao_artigo traz a redação vigente de um artigo pelo texto "
         "compilado do Planalto, com o texto anterior ou revogado marcado entre [[ ]], e as normas que alteraram "
         "aquele artigo segundo o Senado. legislacao_norma dá a ficha e o link oficial; legislacao_alteracoes, o "
-        "histórico. Aceita apelidos ('código civil', 'lei das sa', 'clt', 'lc 123'). Ao citar, use o texto "
-        "devolvido, nunca a memória, e indique a fonte (Planalto, versão compilada, consultada em tal data)."
+        "histórico. legislacao_historico dá o histórico legislativo de uma lei ou proposição (Câmara e Senado): "
+        "proposição de origem, exposição de motivos, pareceres, substitutivos, redação final, emendas e os links "
+        "oficiais de inteiro teor, para interpretação histórica. Aceita apelidos ('código civil', 'lei das sa', "
+        "'clt', 'lc 123'). Ao citar, use o texto devolvido, nunca a memória, e indique a fonte (Planalto, versão "
+        "compilada, consultada em tal data). Resposta com concluido=false traz tarefa_id: chame legislacao_tarefa "
+        "com ele, nunca repita a chamada."
     ),
 )
 
+TAREFAS = Gestor()
 SO_LEITURA = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True,
                              open_world_hint=True)
 Tipo = Literal["lei", "lc", "decreto-lei", "decreto", "constituicao"]
@@ -155,6 +162,60 @@ async def legislacao_alteracoes(
         return f"Erro: {e}"
     return _ok({"norma": f"{t} {n}/{a}", "artigo": artigo, "total": len(alt), "alteracoes": alt[-limite:],
                 "fonte": "Senado Federal, dados abertos de legislação"})
+
+
+@server.tool(annotations=SO_LEITURA, meta={"anthropic/maxResultSizeChars": 120000})
+async def legislacao_historico(
+    norma: NormaArg = None,
+    proposicao: Annotated[str | None, Field(description="A proposição, em vez da norma: 'MPV 881/2019', 'PL 6229/2005', 'PLS 166/2010', 'PLP 146/2019'.")] = None,
+    tipo: Literal["lei", "lc"] | None = None, numero: str | int | None = None, ano: str | int | None = None,
+    emendas: Annotated[bool, Field(description="Lista as emendas (autor, resumo, link). Sem isso vêm só as contagens.")] = False,
+    buscar_emendas: Annotated[str | None, Field(description="Filtra as emendas pelo resumo, autor ou dispositivo, ex.: 'art. 50', 'Paulo Pimenta', 'EMA'. O resumo é o começo do texto da emenda, não o inteiro teor.")] = None,
+    limite_emendas: Annotated[int, Field(ge=1, le=100)] = 50,
+    deslocamento_emendas: Annotated[int, Field(ge=0)] = 0,
+    tramitacao_completa: bool = False,
+) -> str:
+    """Histórico legislativo de uma lei federal ou proposição pela Câmara e pelo Senado: proposição de origem, exposição de motivos, pareceres e relatórios, substitutivos e textos aprovados (PLV, autógrafos), redação final, notas técnicas e quadros comparativos, vetos, marcos da tramitação e emendas (contadas; listadas com emendas=true), cada documento com o link oficial de inteiro teor. Use para interpretação histórica (vontade do legislador, o que foi proposto e rejeitado). Aceita a lei ('Lei 13.874/2019', 'lei da liberdade econômica') ou a proposição ('MPV 881/2019')."""
+    try:
+        prop = H.ler_proposicao(proposicao) or H.ler_proposicao(norma)
+        if proposicao and not prop:
+            raise F.ErroLegislacao(f"Não reconheci a proposição '{proposicao}'. Use 'MPV 881/2019', 'PL 6229/2005'.")
+        alvo = None if prop else _resolver(norma, tipo, numero, ano)
+    except F.ErroLegislacao as e:
+        return f"Erro: {e}"
+    rotulo = "{} {}/{}".format(*(prop or alvo))
+
+    async def trabalho() -> dict:
+        return await H.historico(norma=alvo, proposicao=prop, emendas=emendas, buscar_emendas=buscar_emendas,
+                                 limite_emendas=limite_emendas, deslocamento_emendas=deslocamento_emendas,
+                                 tramitacao_completa=tramitacao_completa)
+    try:
+        r, tid = await TAREFAS.executar(trabalho, "legislacao_historico", rotulo)
+    except (F.ErroLegislacao, RuntimeError) as e:
+        return f"Erro: {e}"
+    if tid:
+        return _ok({"concluido": False, "tarefa_id": tid, "consulta": rotulo,
+                    "aviso": f"A consulta passou de {TAREFAS.orcamento_s:.0f} s e continua em segundo plano. Chame "
+                             f"legislacao_tarefa com tarefa_id='{tid}'; não repita esta chamada."})
+    return _ok({"concluido": True, "consulta": rotulo, **r})
+
+
+@server.tool(annotations=SO_LEITURA, meta={"anthropic/maxResultSizeChars": 120000})
+async def legislacao_tarefa(
+    tarefa_id: Annotated[str, Field(description="O tarefa_id devolvido por legislacao_historico.")],
+    aguardar_s: Annotated[int, Field(ge=0, le=40, description="Quanto esperar pela conclusão antes de responder.")] = 30,
+) -> str:
+    """Recolhe o resultado de uma consulta que continuou em segundo plano (resposta com concluido=false). Use em vez de repetir a chamada original; se ainda estiver em andamento, chame de novo com o mesmo tarefa_id."""
+    t = await TAREFAS.aguardar(tarefa_id, aguardar_s)
+    if t is None:
+        return f"Erro: não há tarefa '{tarefa_id}' neste servidor (expirou em 30 min ou o servidor reiniciou). Refaça a consulta."
+    if t.estado == "em_andamento":
+        return _ok({"concluido": False, "tarefa_id": t.id, "consulta": t.resumo,
+                    "aviso": "Ainda em andamento: chame legislacao_tarefa de novo com o mesmo tarefa_id."})
+    if t.estado == "falhou":
+        e = None if t.task.cancelled() else t.task.exception()
+        return f"Erro: {e}" if isinstance(e, F.ErroLegislacao) else f"Erro: a consulta falhou ({type(e).__name__}: {e})."
+    return _ok({"concluido": True, "consulta": t.resumo, **t.task.result()})
 
 
 def main() -> None:
