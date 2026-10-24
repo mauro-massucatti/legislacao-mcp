@@ -34,6 +34,23 @@ def test_extrair_artigo_com_ponto_e_letra():
     assert "1.034" not in F.extrair_artigo(texto, "1033")
 
 
+def test_quebra_do_codigo_fonte_nao_corta_o_artigo():
+    # CPC 855 no Planalto (24/10/2026): a quebra de linha do HTML punha "art. 856" no começo de linha
+    h = ('<p><font>Art. 855. Quando recair em crédito do executado, enquanto não ocorrer a hipótese prevista no\n'
+         '    </font>\n    <a href="#art856">\n     <font>art. 856</font></a><font>, considerar-se-á feita a penhora:\n'
+         '</font></p><p>I - ao terceiro devedor;</p><p>Art. 856. A penhora de crédito.</p>')
+    a = F.extrair_artigo(F.limpar_planalto(h), "855")
+    assert "prevista no art. 856, considerar-se-á feita a penhora:" in a
+    assert "I - ao terceiro devedor;" in a and "A penhora de crédito" not in a
+
+
+def test_remissao_minuscula_nao_abre_artigo():
+    # CPC 1.015 e 860 saíam como a remissão de outro artigo que começava a linha
+    texto = "Art. 1.009. Da sentença cabe apelação.\nart. 1.015\nintegrarem capítulo.\nArt. 1.015. Cabe agravo.\nI - tutelas;"
+    assert F.extrair_artigo(texto, "1015").startswith("Art. 1.015. Cabe agravo.")
+    assert F.extrair_artigo(texto, "1009").endswith("integrarem capítulo.")
+
+
 @pytest.mark.live
 async def test_live_codigo_civil_1033():
     d = json.loads(await S.legislacao_artigo(artigo="1.033", norma="código civil"))

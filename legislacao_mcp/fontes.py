@@ -205,12 +205,16 @@ _RISCO = re.compile(r"<(strike|s|del)\b[^>]*>(.*?)</\1\s*>", re.I | re.S)
 
 def limpar_planalto(h: str) -> str:
     h = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", " ", h)
+    # quebra de linha do código-fonte não é parágrafo: no Planalto ela cai no meio da frase e
+    # punha remissões ("art. 856") no começo de linha, onde passavam por artigo novo (CPC 855)
+    h = re.sub(r"\s+", " ", h)
     # texto revogado ou de redação anterior vem riscado: marcar em vez de perder
     h = _RISCO.sub(lambda m: " [[texto anterior ou revogado: " + re.sub(r"<[^>]+>", " ", m.group(2)) + "]] ", h)
     h = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</h\d>|</tr>", "\n", h)
     h = re.sub(r"<[^>]+>", " ", h)
     h = html.unescape(h).replace(" ", " ")
     h = re.sub(r"[ \t]+", " ", h)
+    h = re.sub(r" +([,;:])", r"\1", h)                       # "art. 856 ," vira "art. 856,"
     h = "\n".join(linha.strip() for linha in h.splitlines())
     return re.sub(r"\n{3,}", "\n\n", h).strip()
 
@@ -225,15 +229,16 @@ def extrair_artigo(texto: str, artigo: str) -> str | None:
         num = re.escape(base_num)
     if letra:
         num += rf"\s*-\s*{re.escape(letra)}"
-    inicio = re.compile(rf"(?m)^(?:\[\[texto anterior ou revogado: )?\s*Art\.\s*{num}(?:º|°|o)?(?![0-9]|-[A-Z])\.?", re.I)
-    proximo = re.compile(r"(?m)^(?:\[\[texto anterior ou revogado: )?\s*Art\.\s*\d+", re.I)
+    # Só "Art." ou "ART." abrem artigo; "art." minúsculo é remissão dentro do texto
+    inicio = re.compile(rf"(?m)^(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*{num}(?:º|°|o)?(?![0-9]|-[A-Z])\.?")
+    proximo = re.compile(r"(?m)^(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*\d+")
     m = inicio.search(texto)
     if not m:
         return None
     resto = texto[m.end():]
     fim = None
     for p in proximo.finditer(resto):
-        trecho_num = re.match(r".*?Art\.\s*([\d.]+(?:-[A-Z])?)", p.group(0) + resto[p.end():p.end() + 6], re.I)
+        trecho_num = re.match(r".*?(?:Art|ART)\.\s*([\d.]+(?:-[A-Z])?)", p.group(0) + resto[p.end():p.end() + 6])
         rotulo = trecho_num.group(1).replace(".", "") if trecho_num else ""
         if rotulo.upper() != n.upper():
             fim = p.start()
