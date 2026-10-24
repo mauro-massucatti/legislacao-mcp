@@ -17,9 +17,16 @@ async def test_ferramentas():
     ("código civil", ("lei", "10406", "2002")), ("Lei 6.404/1976", ("lei", "6404", "1976")),
     ("LC 123/2006", ("lc", "123", "2006")), ("Decreto-Lei 5.452/43", ("decreto-lei", "5452", "1943")),
     ("clt", ("decreto-lei", "5452", "1943")),
+    ("Lei nº 14.443, de 2022", ("lei", "14443", "2022")), ("Lei n. 9.263, de 12 de janeiro de 1996", ("lei", "9263", "1996")),
+    ("Lei Complementar nº 182, de 1º de junho de 2021", ("lc", "182", "2021")), ("Decreto nº 8.420, de 18.3.2015", ("decreto", "8420", "2015")),
 ])
 def test_resolver(entrada, esperado):
     assert S._resolver(entrada, None, None, None) == esperado
+
+
+def test_resolver_sem_ano_pede_o_ano():
+    with pytest.raises(F.ErroLegislacao, match="Falta o ano"):
+        S._resolver("Lei 14.443", None, None, None)
 
 
 def test_candidatos_irregulares_do_planalto():

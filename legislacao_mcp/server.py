@@ -75,21 +75,25 @@ def _resolver(norma: str | None, tipo: str | None, numero: str | None, ano: str 
         if chave in F.APELIDOS:
             return F.APELIDOS[chave]
         import re
-        m = re.match(r"(lei complementar|lc|lcp|decreto-lei|decreto lei|del|decreto|dec|lei)\s*(?:n[ºo°]?\.?\s*)?([\d.]+)\s*/\s*(\d{2,4})", chave)
+        # "Lei 6.404/1976", e também a forma de citação "Lei nº 14.443, de 2022" ou "de 12 de janeiro de 1996"
+        m = re.match(r"(lei complementar|lc|lcp|decreto-lei|decreto lei|del|decreto|dec|lei)\s*(?:n[ºo°]?\.?\s*)?([\d.]+)"
+                     r"(?:\s*/\s*(\d{2,4})|\s*,?\s*de\s+(?:\d{1,2}(?:º|o)?\s+de\s+[a-zç]+\s+de\s+|\d{1,2}[./]\d{1,2}[./])?(\d{4}))\b", chave)
         if m:
             t = {"lei complementar": "lc", "lcp": "lc", "decreto lei": "decreto-lei", "del": "decreto-lei",
                  "dec": "decreto"}.get(m.group(1), m.group(1))
-            a = m.group(3)
+            a = m.group(3) or m.group(4)
             if len(a) == 2:
                 a = ("19" if int(a) > 30 else "20") + a
             return t, m.group(2).replace(".", ""), a
-        raise F.ErroLegislacao(f"Não reconheci '{norma}'. Use 'Lei 6.404/1976', 'LC 123/2006' ou tipo, número e ano.")
+        if re.match(r"(lei complementar|lc|lcp|decreto-lei|decreto lei|del|decreto|dec|lei)\s*(?:n[ºo°]?\.?\s*)?[\d.]+\s*$", chave):
+            raise F.ErroLegislacao(f"Falta o ano em '{norma}'. Use 'Lei 14.443/2022' ou 'Lei nº 14.443, de 2022'.")
+        raise F.ErroLegislacao(f"Não reconheci '{norma}'. Use 'Lei 6.404/1976', 'Lei nº 14.443, de 2022', 'LC 123/2006' ou tipo, número e ano.")
     if not (tipo and ano):
         raise F.ErroLegislacao("Informe 'norma' (ex.: 'Lei 6.404/1976' ou 'código civil') ou tipo, número e ano.")
     return tipo, str(numero or "").replace(".", ""), str(ano)
 
 
-NormaArg = Annotated[str | None, Field(description="A norma por extenso ou apelido: 'Lei 6.404/1976', 'LC 123/2006', 'Decreto-Lei 5.452/1943', 'código civil', 'lei das sa', 'clt', 'constituição'.")]
+NormaArg = Annotated[str | None, Field(description="A norma por extenso ou apelido: 'Lei 6.404/1976', 'Lei nº 14.443, de 2022', 'LC 123/2006', 'Decreto-Lei 5.452/1943', 'código civil', 'lei das sa', 'clt', 'constituição'.")]
 
 
 @server.tool(annotations=SO_LEITURA, meta={"anthropic/maxResultSizeChars": 120000})
