@@ -32,7 +32,8 @@ VALIDADE_TEXTO_S = 3 * 24 * 3600
 UA = "Mozilla/5.0 (Macintosh) legislacao-mcp/0.1 (Massucatti e Advogados)"
 TIMEOUT = 40
 
-TIPOS = {"lei": "LEI", "lc": "LCP", "decreto-lei": "DEL", "decreto": "DEC", "constituicao": "CON"}
+TIPOS = {"lei": "LEI", "lc": "LCP", "decreto-lei": "DEL", "decreto": "DEC", "constituicao": "CON",
+         "ec": "EMC", "mp": "MPV"}
 
 # Apelidos usados no escritório. Numeração conferida no Senado.
 APELIDOS = {
@@ -87,10 +88,16 @@ def _lista(x) -> list:
 async def ficha(tipo: str, numero: str, ano: str) -> dict:
     cod = TIPOS[tipo]
     params = {"tipo": cod, "ano": ano}
-    if numero:
-        params["numero"] = numero
+    # MP reeditada (2.200-2/2001): o Senado guarda o número-base e põe a reedição no nome.
+    base, _, reedicao = (numero or "").partition("-")
+    if base:
+        params["numero"] = base
     j = await senado("legislacao/lista", params)
     docs = _lista((j.get("ListaDocumento", {}).get("documentos") or {}).get("documento"))
+    if reedicao:
+        docs = [d for d in docs if str(d.get("norma", "")).startswith(f"{cod}-{base}-{reedicao}-")]
+    elif tipo == "mp":
+        docs = [d for d in docs if re.match(rf"{cod}-{base}-\d{{4}}-", str(d.get("norma", "")))] or docs
     if not docs:
         raise ErroLegislacao(f"O Senado não tem {tipo} {numero}/{ano}.")
     det = await senado(f"legislacao/{docs[0]['id']}")
@@ -154,6 +161,16 @@ def candidatos(tipo: str, numero: str, ano: str) -> list[str]:
         bases += [f"decreto/d{n}", f"decreto/antigos/d{n}"]
     elif tipo == "constituicao":
         bases.append("constituicao/constituicao")
+    elif tipo == "ec":
+        bases.append(f"constituicao/emendas/emc/emc{n}")
+    elif tipo == "mp":
+        reed = numero.partition("-")[2]
+        nr = f"{n[:len(n) - len(reed)]}-{reed}" if reed else n          # 2200-2 -> "2200-2"
+        if ato:
+            bases.append(f"{ato}/{a}/mpv/mpv{nr}")
+        if a <= 2001:
+            bases += [f"mpv/antigas_{a}/{nr}", f"mpv/Antigas_{a}/{nr}"]
+        bases.append(f"mpv/{nr}")
     vistos, saida = set(), []
     for b in bases:
         for s in ("compilado", "compilada", "consol", ""):

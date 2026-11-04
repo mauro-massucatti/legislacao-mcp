@@ -58,7 +58,7 @@ server = MCPServer(
 TAREFAS = Gestor()
 SO_LEITURA = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True,
                              open_world_hint=True)
-Tipo = Literal["lei", "lc", "decreto-lei", "decreto", "constituicao"]
+Tipo = Literal["lei", "lc", "decreto-lei", "decreto", "constituicao", "ec", "mp"]
 
 
 def _ok(d: Any) -> str:
@@ -76,11 +76,13 @@ def _resolver(norma: str | None, tipo: str | None, numero: str | None, ano: str 
             return F.APELIDOS[chave]
         import re
         # "Lei 6.404/1976", e também a forma de citação "Lei nº 14.443, de 2022" ou "de 12 de janeiro de 1996"
-        m = re.match(r"(lei complementar|lc|lcp|decreto-lei|decreto lei|del|decreto|dec|lei)\s*(?:n[ºo°]?\.?\s*)?([\d.]+)"
+        m = re.match(r"(lei complementar|lc|lcp|decreto-lei|decreto lei|del|decreto|dec|lei|emenda constitucional|ec|emc|"
+                     r"medida provisoria|mp|mpv)\s*(?:n[ºo°]?\.?\s*)?([\d.]+(?:-\d{1,2}(?!\d))?)"
                      r"(?:\s*/\s*(\d{2,4})|\s*,?\s*de\s+(?:\d{1,2}(?:º|o)?\s+de\s+[a-zç]+\s+de\s+|\d{1,2}[./]\d{1,2}[./])?(\d{4}))\b", chave)
         if m:
             t = {"lei complementar": "lc", "lcp": "lc", "decreto lei": "decreto-lei", "del": "decreto-lei",
-                 "dec": "decreto"}.get(m.group(1), m.group(1))
+                 "dec": "decreto", "emenda constitucional": "ec", "emc": "ec", "medida provisoria": "mp",
+                 "mpv": "mp"}.get(m.group(1), m.group(1))
             a = m.group(3) or m.group(4)
             if len(a) == 2:
                 a = ("19" if int(a) > 30 else "20") + a

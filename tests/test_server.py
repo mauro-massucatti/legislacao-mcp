@@ -19,6 +19,9 @@ async def test_ferramentas():
     ("clt", ("decreto-lei", "5452", "1943")),
     ("Lei nº 14.443, de 2022", ("lei", "14443", "2022")), ("Lei n. 9.263, de 12 de janeiro de 1996", ("lei", "9263", "1996")),
     ("Lei Complementar nº 182, de 1º de junho de 2021", ("lc", "182", "2021")), ("Decreto nº 8.420, de 18.3.2015", ("decreto", "8420", "2015")),
+    ("EC 132/2023", ("ec", "132", "2023")), ("Emenda Constitucional nº 132, de 2023", ("ec", "132", "2023")),
+    ("MP 2.200-2/2001", ("mp", "2200-2", "2001")), ("Medida Provisória nº 1.393, de 2026", ("mp", "1393", "2026")),
+    ("mpv 881/2019", ("mp", "881", "2019")), ("Decreto-Lei 5.452/1943", ("decreto-lei", "5452", "1943")),
 ])
 def test_resolver(entrada, esperado):
     assert S._resolver(entrada, None, None, None) == esperado
@@ -33,6 +36,9 @@ def test_candidatos_irregulares_do_planalto():
     assert any("leis/leis_2001/l10303" in u for u in F.candidatos("lei", "10303", "2001"))
     assert any("leis/2003/l10.825" in u for u in F.candidatos("lei", "10825", "2003"))
     assert any("decreto-lei/del0200" in u for u in F.candidatos("decreto-lei", "200", "1967"))
+    assert any(u.endswith("constituicao/emendas/emc/emc132.htm") for u in F.candidatos("ec", "132", "2023"))
+    assert any(u.endswith("mpv/antigas_2001/2200-2.htm") for u in F.candidatos("mp", "2200-2", "2001"))
+    assert any("_ato2023-2026/2026/mpv/mpv1393" in u for u in F.candidatos("mp", "1393", "2026"))
 
 
 def test_extrair_artigo_com_ponto_e_letra():
@@ -56,6 +62,14 @@ def test_remissao_minuscula_nao_abre_artigo():
     texto = "Art. 1.009. Da sentença cabe apelação.\nart. 1.015\nintegrarem capítulo.\nArt. 1.015. Cabe agravo.\nI - tutelas;"
     assert F.extrair_artigo(texto, "1015").startswith("Art. 1.015. Cabe agravo.")
     assert F.extrair_artigo(texto, "1009").endswith("integrarem capítulo.")
+
+
+@pytest.mark.live
+async def test_live_ec_e_mp_reeditada():
+    ec = json.loads(await S.legislacao_alteracoes(norma="EC 132/2023"))
+    assert ec["norma"] == "ec 132/2023"
+    mp = json.loads(await S.legislacao_norma(norma="MP 2.200-2/2001"))
+    assert "2.200-2" in mp["nome"]
 
 
 @pytest.mark.live
