@@ -104,13 +104,16 @@ async def legislacao_artigo(
     norma: NormaArg = None,
     tipo: Tipo | None = None, numero: str | int | None = None, ano: str | int | None = None,
     com_alteracoes: bool = True,
+    parte: Annotated[Literal["principal", "ato", "anexo"], Field(description="Só para textos com duas numerações (CLT, decreto que aprova regulamento, Constituição e ADCT): 'principal' (padrão: na CLT, a Consolidação; no decreto, o regulamento anexo; na Constituição, o texto permanente), 'ato' (o decreto-lei ou decreto de aprovação; na Constituição, o texto permanente) ou 'anexo' (a Consolidação, o regulamento, o ADCT).")] = "principal",
 ) -> str:
-    """Redação de um artigo de lei federal pelo texto compilado do Planalto, com parágrafos, incisos e alíneas, e com o texto anterior ou revogado marcado entre [[ ]]; e, pelo Senado, as normas que alteraram aquele artigo. Use sempre que for citar ou interpretar um dispositivo: a redação vem da fonte oficial, não de memória."""
+    """Redação de um artigo de lei federal pelo texto compilado do Planalto, com parágrafos, incisos e alíneas, e com o texto anterior ou revogado marcado entre [[ ]]; e, pelo Senado, as normas que alteraram aquele artigo. Use sempre que for citar ou interpretar um dispositivo: a redação vem da fonte oficial, não de memória. Na CLT o art. 2º é o da Consolidação, não o do Decreto-Lei 5.452/1943 que a aprovou; quando o mesmo número existe nas duas numerações, a resposta diz de qual parte veio e mostra a outra."""
     try:
         artigo = str(artigo)
         t, n, a = _resolver(norma, tipo, numero, ano)
         url, texto = await F.texto_planalto(t, n, a)
-        bloco = F.extrair_artigo(texto, artigo.replace(".", "") if artigo.replace(".", "").isdigit() else artigo)
+        achado = F.localizar_artigo(texto, artigo.replace(".", "") if artigo.replace(".", "").isdigit() else artigo,
+                                    parte)
+        bloco = achado["texto"] if achado else None
         alt = None
         if com_alteracoes and t != "constituicao":
             try:
@@ -120,11 +123,27 @@ async def legislacao_artigo(
     except F.ErroLegislacao as e:
         return f"Erro: {e}"
     if bloco is None:
+        if parte != "principal":
+            return _ok({"erro": f"Não localizei o art. {artigo} na parte '{parte}' do texto do Planalto.", "url": url,
+                        "partes_do_texto": [p["rotulo"] for p in F.partes(texto)]})
         return _ok({"erro": f"Não localizei o art. {artigo} no texto do Planalto.", "url": url,
                     "dica": "Confira o número; artigos acrescidos usam letra (ex.: 1.052-A)."})
-    return _ok({"norma": f"{t} {n}/{a}".strip(), "artigo": artigo, "fonte": url,
-                "texto": bloco, "alteracoes_no_artigo_segundo_o_senado": alt,
-                "observacao": "Trechos entre [[ ]] são redação anterior ou revogada, riscada no Planalto."})
+    r = {"norma": f"{t} {n}/{a}".strip(), "artigo": artigo, "fonte": url, "texto": bloco}
+    # campos novos só quando há o que dizer: as respostas das normas comuns ficam como eram
+    for k in ("parte", "aviso_parte", "mesmo_numero_em_outra_parte", "partes_do_texto"):
+        if k in achado:
+            r[k] = achado[k]
+    if "mesmo_numero_em_outra_parte" in achado:
+        outra = "ato" if achado["parte"] != achado["partes_do_texto"][0] else "anexo"
+        r["aviso_numeracao"] = (f"Este texto tem mais de uma numeração. Devolvi o art. {artigo} de "
+                                f"'{achado['parte']}'; o mesmo número existe em outra parte (abaixo). Para ela, "
+                                f"chame de novo com parte='{outra}'.")
+    if t != "constituicao" and F.conferir_cabecalho(texto, t, n, a) is None:
+        r["aviso_cabecalho"] = ("Não consegui ler número e ano no título da página do Planalto; confira na fonte "
+                                "se é a norma pedida.")
+    r["alteracoes_no_artigo_segundo_o_senado"] = alt
+    r["observacao"] = "Trechos entre [[ ]] são redação anterior ou revogada, riscada no Planalto."
+    return _ok(r)
 
 
 @server.tool(annotations=SO_LEITURA)

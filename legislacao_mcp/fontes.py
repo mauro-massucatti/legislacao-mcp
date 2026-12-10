@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import hashlib
 import html
+import asyncio
 import json
 import logging
 import os
 import re
 import time
+import weakref
 from pathlib import Path
 
 import httpx
@@ -29,8 +31,21 @@ SENADO = "https://legis.senado.leg.br/dadosabertos"
 PLANALTO = "https://www.planalto.gov.br/ccivil_03"
 CACHE = Path(os.environ.get("LEGISLACAO_CACHE", "~/Library/Caches/legislacao-mcp")).expanduser()
 VALIDADE_TEXTO_S = 3 * 24 * 3600
+# O Planalto deixa pendurada a conexão de quem se apresenta como "curl/..." ou "python-httpx/..." (conferido em
+# 10/12/2026: sem resposta em 20 s); com este cabeçalho, que identifica a ferramenta, responde 200 em 1,4 s.
 UA = "Mozilla/5.0 (Macintosh) legislacao-mcp/0.1 (Massucatti e Advogados)"
+CABECALHOS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+              "Accept-Language": "pt-BR,pt;q=0.9"}
 TIMEOUT = 40
+# Planalto: cada página tem 8 s para conectar e 20 s para chegar; a busca inteira, 35 s, para caber com o Senado
+# nos 60 s do Desktop. Pedidos em fila, com 0,3 s entre um e outro; erro de conexão repete uma vez (1 s depois)
+# e 429/5xx uma vez (até 4 s depois); página que não chega no prazo não se repete: passa-se ao endereço seguinte.
+TIMEOUT_PLANALTO = httpx.Timeout(20, connect=8)
+PRAZO_PLANALTO_S = 35
+RITMO_PLANALTO_S = 0.3
+_TRANSPORTE_PLANALTO: httpx.AsyncBaseTransport | None = None     # os testes trocam por httpx.MockTransport
+_dormir = asyncio.sleep
+_relogio = time.monotonic
 
 TIPOS = {"lei": "LEI", "lc": "LCP", "decreto-lei": "DEL", "decreto": "DEC", "constituicao": "CON",
          "ec": "EMC", "mp": "MPV"}
@@ -43,7 +58,7 @@ APELIDOS = {
     "cpc": ("lei", "13105", "2015"), "codigo de processo civil": ("lei", "13105", "2015"),
     "cdc": ("lei", "8078", "1990"), "codigo de defesa do consumidor": ("lei", "8078", "1990"),
     "ctn": ("lei", "5172", "1966"), "codigo tributario nacional": ("lei", "5172", "1966"),
-    "clt": ("decreto-lei", "5452", "1943"),
+    "clt": ("decreto-lei", "5452", "1943"), "consolidacao das leis do trabalho": ("decreto-lei", "5452", "1943"),
     "lei de falencias": ("lei", "11101", "2005"), "lrf": ("lei", "11101", "2005"),
     "estatuto da me e epp": ("lc", "123", "2006"), "simples nacional": ("lc", "123", "2006"),
     "lgpd": ("lei", "13709", "2018"), "marco civil da internet": ("lei", "12965", "2014"),
@@ -60,7 +75,7 @@ class ErroLegislacao(Exception):
 
 
 def _cliente(timeout: float = TIMEOUT) -> httpx.AsyncClient:
-    return httpx.AsyncClient(timeout=timeout, headers={"User-Agent": UA}, follow_redirects=True)
+    return httpx.AsyncClient(timeout=timeout, headers=CABECALHOS, follow_redirects=True)
 
 
 # ---------------- Senado ----------------
@@ -152,13 +167,25 @@ def candidatos(tipo: str, numero: str, ano: str) -> list[str]:
     elif tipo == "lc":
         bases.append(f"leis/lcp/lcp{n}")
     elif tipo == "decreto-lei":
-        bases += [f"decreto-lei/del{n.zfill(4)}", f"decreto-lei/del{n}"]
+        # Raiz (códigos e normas-tronco: CLT, CP, CPP, LINDB) e a pasta do período, onde o arquivo tem 4 ou 3
+        # dígitos (1965-1988/del2398, 1937-1946/del093). O número recomeçou em 1965: a conferência do cabeçalho
+        # separa o DL 25/1937 (raiz) do DL 25/1966 (1965-1988). Sufixo antes da pasta: versão compilada primeiro.
+        nomes = list(dict.fromkeys([f"del{n.zfill(4)}", f"del{n}"]))
+        pasta = _pasta_decreto_lei(a)
+        if pasta:
+            nomes_p = list(dict.fromkeys([f"del{n.zfill(4)}", f"del{n.zfill(3)}", f"del{n}"]))
+            pastas = [f"decreto-lei/{x}" for x in nomes] + [f"{pasta}/{x}" for x in nomes_p]
+        else:
+            pastas = [f"decreto-lei/{x}" for x in nomes]
+        return _com_sufixos(pastas, por_sufixo=True)
     elif tipo == "decreto":
         if ato:
             bases.append(f"{ato}/{a}/decreto/d{n}")
         if 2000 <= a <= 2003:
             bases.append(f"decreto/{a}/d{n}")
         bases += [f"decreto/d{n}", f"decreto/antigos/d{n}"]
+        if len(n) < 4:
+            bases += [f"decreto/d{n.zfill(4)}", f"decreto/antigos/d{n.zfill(4)}"]
     elif tipo == "constituicao":
         bases.append("constituicao/constituicao")
     elif tipo == "ec":
@@ -171,14 +198,40 @@ def candidatos(tipo: str, numero: str, ano: str) -> list[str]:
         if a <= 2001:
             bases += [f"mpv/antigas_{a}/{nr}", f"mpv/Antigas_{a}/{nr}"]
         bases.append(f"mpv/{nr}")
-    vistos, saida = set(), []
-    for b in bases:
-        for s in ("compilado", "compilada", "consol", ""):
-            u = f"{PLANALTO}/{b}{s}.htm"
-            if u not in vistos:
-                vistos.add(u)
-                saida.append(u)
-    return saida
+    return _com_sufixos(bases)
+
+
+_SUFIXOS = ("compilado", "compilada", "consol", "")
+
+
+def _com_sufixos(bases: list[str], por_sufixo: bool = False) -> list[str]:
+    pares = [(b, s) for s in _SUFIXOS for b in bases] if por_sufixo else [(b, s) for b in bases for s in _SUFIXOS]
+    return list(dict.fromkeys(f"{PLANALTO}/{b}{s}.htm" for b, s in pares))
+
+
+def _pasta_decreto_lei(ano: int) -> str | None:
+    """Decreto-lei federal só houve em 1937-1946 e 1965-1988; o Planalto tem uma pasta e um índice para cada período."""
+    if 1937 <= ano <= 1946:
+        return "decreto-lei/1937-1946"
+    if 1965 <= ano <= 1988:
+        return "decreto-lei/1965-1988"
+    return None
+
+
+def enderecos_no_indice(indice_html: str, pasta: str, numero: str) -> list[str]:
+    """Endereços que o índice do período (_quadro.htm) dá para o decreto-lei, já com as variantes compiladas.
+    O índice aponta para a raiz ("../Del5452.htm") ou para a própria pasta ("Del2398.htm", "Del093.htm")."""
+    n = str(int(re.sub(r"\D", "", numero) or 0))
+    saida = []
+    for g in re.findall(r"""href\s*=\s*(?:"([^"#]+)"|'([^'#]+)'|([^\s>"'#]+))""", indice_html, re.I):
+        href = next(x for x in g if x)
+        m = re.fullmatch(rf"(\.\./)?del0*{n}(?:compilado|compilada)?\.htm", href.strip(), re.I)
+        if not m:
+            continue
+        nome = re.sub(r"(?i)(compilado|compilada)?\.htm$", "", href.strip().split("/")[-1]).lower()
+        base = f"decreto-lei/{nome}" if m.group(1) else f"{pasta}/{nome}"
+        saida.append(base)
+    return _com_sufixos(list(dict.fromkeys(saida)))
 
 
 def _caminho_cache(chave: str, ext: str) -> Path:
@@ -186,24 +239,128 @@ def _caminho_cache(chave: str, ext: str) -> Path:
     return CACHE / (hashlib.sha1(chave.encode()).hexdigest()[:16] + ext)
 
 
+class _SemTempo(Exception):
+    pass
+
+
+_RITMO: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[asyncio.Lock, list[float]]]" = \
+    weakref.WeakKeyDictionary()
+
+
+def _trava_planalto() -> tuple[asyncio.Lock, list[float]]:
+    """Uma fila por laço de eventos: pedidos ao Planalto um de cada vez, com RITMO_PLANALTO_S entre eles."""
+    laco = asyncio.get_running_loop()
+    if laco not in _RITMO:
+        _RITMO[laco] = (asyncio.Lock(), [0.0])
+    return _RITMO[laco]
+
+
+async def _pedir_planalto(c: httpx.AsyncClient, url: str, prazo: float) -> httpx.Response | None:
+    """A resposta HTTP, ou None se a rede falhou (conexão recusada, reset, tempo esgotado)."""
+    trava, ultimo = _trava_planalto()
+    for tentativa in range(2):
+        if prazo - _relogio() <= 1:
+            raise _SemTempo
+        async with trava:
+            espera = RITMO_PLANALTO_S - (_relogio() - ultimo[0])
+            if espera > 0:
+                await _dormir(espera)
+            restante = prazo - _relogio()
+            if restante <= 1:
+                raise _SemTempo
+            ultimo[0] = _relogio()
+            t = httpx.Timeout(min(TIMEOUT_PLANALTO.read, restante), connect=min(TIMEOUT_PLANALTO.connect, restante))
+            try:
+                r = await c.get(url, timeout=t)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadError):
+                if tentativa == 0:
+                    await _dormir(1)
+                    continue
+                return None
+            except httpx.HTTPError:          # ReadTimeout e afins: não insiste na mesma página
+                return None
+        if r.status_code in (429, 500, 502, 503, 504) and tentativa == 0:
+            try:
+                pausa = float(r.headers.get("Retry-After", "1.5"))
+            except ValueError:
+                pausa = 1.5
+            await _dormir(min(max(pausa, 0.5), 4))
+            continue
+        return r
+    return r
+
+
+async def _indice_decreto_lei(c: httpx.AsyncClient, pasta: str, prazo: float) -> str | None:
+    """O _quadro.htm do período (cerca de 1 MB), guardado pelo mesmo prazo do texto."""
+    arq = _caminho_cache(f"indice:{pasta}", ".html")
+    if arq.exists() and time.time() - arq.stat().st_mtime < VALIDADE_TEXTO_S:
+        return arq.read_text(encoding="utf-8")
+    r = await _pedir_planalto(c, f"{PLANALTO}/{pasta}/_quadro.htm", prazo)
+    if r is None or r.status_code != 200:
+        return None
+    h = _decodificar(r.content)
+    arq.write_text(h, encoding="utf-8")
+    return h
+
+
 async def texto_planalto(tipo: str, numero: str, ano: str) -> tuple[str, str]:
-    """(url, texto limpo) da versão compilada quando existe."""
+    """(url, texto limpo) da versão compilada quando existe. A página só é aceita se o cabeçalho não disser
+    outro número ou outro ano (conferir_cabecalho); o que está guardado é conferido de novo na leitura."""
     chave = f"{tipo}:{numero}:{ano}"
     meta = _caminho_cache(chave, ".json")
     txt = _caminho_cache(chave, ".txt")
-    if meta.exists() and txt.exists() and time.time() - txt.stat().st_mtime < VALIDADE_TEXTO_S:
-        return json.loads(meta.read_text())["url"], txt.read_text(encoding="utf-8")
-    async with _cliente() as c:
-        for url in candidatos(tipo, numero, ano):
-            try:
-                r = await c.get(url)
-            except httpx.HTTPError:
-                continue
-            if r.status_code == 200 and len(r.content) > 2000:
-                texto = limpar_planalto(_decodificar(r.content))
-                txt.write_text(texto, encoding="utf-8")
-                meta.write_text(json.dumps({"url": url}))
-                return url, texto
+    guardado = None
+    if meta.exists() and txt.exists():
+        url_g = json.loads(meta.read_text())["url"]
+        texto_g = txt.read_text(encoding="utf-8")
+        if conferir_cabecalho(texto_g, tipo, numero, ano) is not False:
+            if time.time() - txt.stat().st_mtime < VALIDADE_TEXTO_S:
+                return url_g, texto_g
+            guardado = url_g                    # vencido: tenta primeiro o endereço que já deu certo
+    prazo = _relogio() + PRAZO_PLANALTO_S
+    falhas_rede, outra_norma, tentadas = [], [], set()
+    async with httpx.AsyncClient(headers=CABECALHOS, follow_redirects=True, timeout=TIMEOUT_PLANALTO,
+                                 transport=_TRANSPORTE_PLANALTO) as c:
+        async def tentar(urls: list[str]) -> tuple[str, str] | None:
+            for url in urls:
+                if url in tentadas:
+                    continue
+                tentadas.add(url)
+                r = await _pedir_planalto(c, url, prazo)
+                if r is None or r.status_code >= 500:
+                    falhas_rede.append(url)
+                    continue
+                if r.status_code == 200 and len(r.content) > 2000:
+                    texto = limpar_planalto(_decodificar(r.content))
+                    if conferir_cabecalho(texto, tipo, numero, ano) is False:
+                        lido = ler_cabecalho(texto, tipo)
+                        outra_norma.append(f"{url} (cabeçalho: nº {lido[0]}, de {lido[1]})")
+                        continue
+                    txt.write_text(texto, encoding="utf-8")
+                    meta.write_text(json.dumps({"url": url}))
+                    return url, texto
+            return None
+
+        try:
+            achado = await tentar([guardado]) if guardado else None      # vencido: o endereço que já deu certo
+            if achado is None and tipo == "decreto-lei" and (pasta := _pasta_decreto_lei(int(ano))):
+                indice = await _indice_decreto_lei(c, pasta, prazo)     # o índice do período dá o endereço exato
+                if indice:
+                    achado = await tentar(enderecos_no_indice(indice, pasta, numero))
+            if achado is None:
+                achado = await tentar(candidatos(tipo, numero, ano))
+            if achado:
+                return achado
+        except _SemTempo:
+            raise ErroLegislacao(f"O Planalto demorou mais de {PRAZO_PLANALTO_S} s para responder sobre {tipo} "
+                                 f"{numero}/{ano} ({len(falhas_rede)} página(s) sem resposta). Tente de novo em "
+                                 "alguns minutos.") from None
+    if outra_norma:
+        raise ErroLegislacao(f"As páginas do Planalto achadas para {tipo} {numero}/{ano} são de outra norma com o "
+                             f"mesmo número: {'; '.join(outra_norma)}. Não devolvo texto de norma trocada.")
+    if falhas_rede:
+        raise ErroLegislacao(f"O Planalto não respondeu de forma estável ({len(falhas_rede)} página(s) sem resposta) "
+                             f"e não achei {tipo} {numero}/{ano} nas que responderam. Tente de novo em alguns minutos.")
     raise ErroLegislacao(f"Não achei o texto de {tipo} {numero}/{ano} no Planalto pelos padrões conhecidos.")
 
 
@@ -237,17 +394,25 @@ def limpar_planalto(h: str) -> str:
 
 
 def extrair_artigo(texto: str, artigo: str) -> str | None:
+    """O artigo da parte principal do texto (no CLT, o da Consolidação, não o do decreto-lei de aprovação)."""
+    r = localizar_artigo(texto, artigo)
+    return r["texto"] if r else None
+
+
+def _extrair_bloco(texto: str, artigo: str) -> str | None:
     n = artigo.lower().replace("art.", "").replace("art", "").replace("º", "").replace("°", "").strip()
-    n = re.sub(r"\s+", "", n)
+    n = re.sub(r"[\s.]", "", n)
     base_num, _, letra = n.upper().partition("-")
     if base_num.isdigit() and len(base_num) > 3:            # 1033 casa "1033" e "1.033"
         num = rf"{base_num[:-3]}\.?{base_num[-3:]}"
     else:
         num = re.escape(base_num)
-    if letra:
-        num += rf"\s*-\s*{re.escape(letra)}"
+    # Ordinal antes da letra, como no Planalto: "Art. 4 o -A.", "Art. 1º-A", "Art. 1.052-A". O travessão do
+    # estilo antigo ("Art. 13 - A Carteira...") tem espaço depois do hífen e não é letra de artigo acrescido.
+    ordinal = r"(?:\s?(?:º|°|o(?![a-zà-ÿ])))?"
+    sufixo = rf"\s?-{re.escape(letra)}(?![a-zà-ÿ])" if letra else r"(?!\s?-[A-Z](?![a-zà-ÿ]))"
     # Só "Art." ou "ART." abrem artigo; "art." minúsculo é remissão dentro do texto
-    inicio = re.compile(rf"(?m)^(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*{num}(?:º|°|o)?(?![0-9]|-[A-Z])\.?")
+    inicio = re.compile(rf"(?m)^(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*{num}(?!\d){ordinal}{sufixo}\.?")
     proximo = re.compile(r"(?m)^(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*\d+")
     m = inicio.search(texto)
     if not m:
@@ -255,10 +420,142 @@ def extrair_artigo(texto: str, artigo: str) -> str | None:
     resto = texto[m.end():]
     fim = None
     for p in proximo.finditer(resto):
-        trecho_num = re.match(r".*?(?:Art|ART)\.\s*([\d.]+(?:-[A-Z])?)", p.group(0) + resto[p.end():p.end() + 6])
-        rotulo = trecho_num.group(1).replace(".", "") if trecho_num else ""
+        trecho_num = re.match(r".*?(?:Art|ART)\.\s*([\d.]+)\s?(?:º|°|o(?![a-zà-ÿ]))?(?:\s?-([A-Z])(?![a-zà-ÿ]))?",
+                              resto[p.start():p.end() + 12])
+        rotulo = (trecho_num.group(1).replace(".", "") + (f"-{trecho_num.group(2)}" if trecho_num.group(2) else "")
+                  if trecho_num else "")
         if rotulo.upper() != n.upper():
             fim = p.start()
             break
     bloco = texto[m.start(): m.end() + (fim if fim is not None else min(len(resto), 15000))]
     return bloco.strip()
+
+
+# ---------------- Partes do texto (ato de aprovação e corpo anexo) ----------------
+# A CLT (DL 5.452/1943) e os decretos que aprovam regulamento (RIR, Decreto 9.580/2018) trazem no mesmo
+# compilado duas numerações: a do ato de aprovação (Art. 1º "Fica aprovada...", Art. 2º "entra em vigor")
+# e a do corpo anexo (Art. 1º ... Art. 922). A Constituição reinicia no ADCT. Conferido em 10/12/2026:
+# Código Penal, CPP, LINDB, Código Civil, CPC, CTN e Lei 6.404/1976 têm uma numeração só.
+
+_CABECALHO_ART = re.compile(r"(?m)^(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*(\d[\d.]*)\s*(?:º|°|o(?![a-z]))?\.?")
+# linha que encerra o ato e abre o corpo anexo: a nota de publicação do Planalto ou um título curto
+# (o Planalto às vezes escreve o título do anexo em caixa mista: "Anexo I", "Regulamento do ...")
+_MARCO = re.compile(r"(?im)^(?:Este texto não substitui o publicado[^\n]*"
+                    r"|(?:ANEXO|CONSOLIDAÇÃO|REGULAMENTO|REGIMENTO|CÓDIGO|ESTATUTO|ATO DAS DISPOSIÇÕES)\b[^\n]{0,200})$")
+_COM_LETRA = re.compile(r"(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*1\s?(?:º|°|o(?![a-z]))?\s?-[A-Z](?![a-zà-ÿ])")
+_NOTA_PUBLICACAO = re.compile(r"(?i)^Este texto não substitui")
+_APROVACAO = re.compile(r"(?i)\b(?:ficam?\s+(?:aprovad|promulgad)[oa]s?|aprova\s+(?:o|a|os|as)\b|promulga\b"
+                        r"|na\s+forma\s+do\s+texto\s+(?:anexo|apenso))")
+_ADCT = re.compile(r"(?i)^ATO DAS DISPOSIÇÕES CONSTITUCIONAIS TRANSITÓRIAS")
+
+
+def _cabecalhos(texto: str) -> list[tuple[int, int]]:
+    """(posição, número) de cada linha que abre artigo; remissão em lista ("Art. 1º, art. 2º e...") não conta."""
+    saida = []
+    for m in _CABECALHO_ART.finditer(texto):
+        if texto[m.end():m.end() + 2].lstrip(" ").startswith(","):
+            continue
+        saida.append((m.start(), int(m.group(1).replace(".", "") or 0)))
+    return saida
+
+
+def partes(texto: str) -> list[dict]:
+    """Divide o texto onde a numeração dos artigos recomeça (Art. 1 de novo, seguido de Art. 2) depois de um
+    marco: a nota "Este texto não substitui o publicado..." ou um título (ANEXO, CONSOLIDAÇÃO, REGULAMENTO,
+    ATO DAS DISPOSIÇÕES...). Sem recomeço com marco, uma parte só, e nada muda na extração."""
+    cabs = _cabecalhos(texto)
+    cortes: list[tuple[int, str]] = []
+    maior, anterior = 0, 0
+    for i, (pos, num) in enumerate(cabs):
+        if num == 1 and maior >= 1 and any(n == 2 for _, n in cabs[i + 1:i + 25]) and \
+                not _COM_LETRA.match(texto, pos):
+            marcos = list(_MARCO.finditer(texto, anterior, pos))
+            if marcos:
+                titulos = [m.group(0).strip() for m in marcos if not _NOTA_PUBLICACAO.match(m.group(0))]
+                rotulo = titulos[0] if titulos else "anexo"
+                if len(titulos) > 1 and re.fullmatch(r"(?i)ANEXO(?:\s+[IVXLC\d]+)?", rotulo):
+                    rotulo = f"{rotulo}: {titulos[1]}"          # "ANEXO: REGULAMENTO DO IMPOSTO..."
+                cortes.append((marcos[0].start(), rotulo[:120]))
+                maior = 0
+        maior = max(maior, num)
+        anterior = pos
+    saida, ini, rotulo = [], 0, "texto do ato"
+    for corte, titulo in cortes + [(len(texto), "")]:
+        n = sum(1 for p, _ in cabs if ini <= p < corte)
+        saida.append({"inicio": ini, "fim": corte, "rotulo": rotulo, "artigos": n})
+        ini, rotulo = corte, titulo
+    return saida
+
+
+def parte_principal(texto: str, ps: list[dict]) -> int:
+    """Índice da parte que se cita pelo número do artigo. Ato curto (até 15 artigos) que aprova o que vem
+    anexo ("Fica aprovada a Consolidação", "Fica aprovado o Regulamento"): o primeiro anexo (CLT, RIR).
+    Fora disso, o texto do próprio ato (a Constituição, não o ADCT; a lei, não o anexo dela)."""
+    if len(ps) > 1:
+        p0 = ps[0]
+        if p0["artigos"] <= 15 and _APROVACAO.search(texto[p0["inicio"]:p0["fim"]]):
+            return 1
+    return 0
+
+
+def localizar_artigo(texto: str, artigo: str, parte: str = "principal") -> dict | None:
+    """{"texto": ...} do artigo. Quando o texto tem mais de uma numeração, também "parte" (de onde veio),
+    "partes_do_texto" e, se o número existe em outra parte, "mesmo_numero_em_outra_parte".
+    parte: "principal" (padrão), "ato" (a primeira numeração: o decreto de aprovação; na Constituição, o texto
+    permanente) ou "anexo" (a seguinte: a Consolidação, o Regulamento, o ADCT)."""
+    ps = partes(texto)
+    if len(ps) == 1:
+        bloco = _extrair_bloco(texto, artigo)
+        return {"texto": bloco} if bloco else None
+    principal = parte_principal(texto, ps)
+    ordem = {"ato": [0], "anexo": list(range(1, len(ps)))}.get(
+        parte, [principal] + [j for j in range(len(ps)) if j != principal])
+    achados = []
+    for i in dict.fromkeys(ordem + list(range(len(ps)))):
+        bloco = _extrair_bloco(texto[ps[i]["inicio"]:ps[i]["fim"]], artigo)
+        if bloco:
+            achados.append((i, bloco))
+    escolhido = next((a for a in achados if a[0] in ordem), None)
+    if escolhido is None:
+        return None
+    r = {"texto": escolhido[1], "parte": ps[escolhido[0]]["rotulo"], "partes_do_texto": [p["rotulo"] for p in ps]}
+    if parte == "principal" and escolhido[0] != principal:
+        r["aviso_parte"] = (f"O art. {artigo} não existe em '{ps[principal]['rotulo']}', a numeração principal "
+                            f"deste texto; veio de '{r['parte']}'.")
+    outros = [{"parte": ps[i]["rotulo"], "inicio_do_texto": b[:300]} for i, b in achados if i != escolhido[0]]
+    if outros:
+        r["mesmo_numero_em_outra_parte"] = outros
+    return r
+
+
+# ---------------- Conferência do cabeçalho (número e ano) ----------------
+# A numeração dos decretos-leis recomeçou: decreto-lei/del0025.htm é o DL 25 de 1937 e
+# decreto-lei/1965-1988/del0025.htm, o de 1966. A página só vale se o cabeçalho disser o número e o ano pedidos.
+
+_TIPO_CABECALHO = {"lei": "LEI", "lc": "LEI COMPLEMENTAR", "decreto-lei": "DECRETO-LEI", "decreto": "DECRETO",
+                   "ec": "EMENDA CONSTITUCIONAL", "mp": "MEDIDA PROVISÓRIA"}
+
+
+def ler_cabecalho(texto: str, tipo: str) -> tuple[str, str] | None:
+    """(número sem pontos, ano) do título da norma, nos primeiros 5.000 caracteres, ou None se não for lido."""
+    rotulo = _TIPO_CABECALHO.get(tipo)
+    if not rotulo:
+        return None
+    rot = re.escape(rotulo).replace("Ó", "[ÓO]").replace(r"\-", r"[\s-]").replace(r"\ ", r"\s+")
+    m = re.search(rf"(?im)^\s*{rot}\s+N\s*[º°o.]*\s*[º°]?\s*(\d[\d.]*(?:\s*-\s*\d+)?)\s*[,.–-]?\s*DE\s+([\s\S]{{0,40}}?)(\d{{4}})\b",
+                  texto[:5000])
+    if not m:
+        return None
+    return re.sub(r"[\s.]", "", m.group(1)), m.group(3)
+
+
+def conferir_cabecalho(texto: str, tipo: str, numero: str, ano: str) -> bool | None:
+    """True se o título bate com número e ano; False se diverge; None se não foi lido (Constituição incluída)."""
+    lido = ler_cabecalho(texto, tipo)
+    if lido is None:
+        return None
+    num, a = lido
+    base, _, reed = num.partition("-")
+    nb, _, nr = str(numero).partition("-")
+    pb, pr = re.sub(r"\D", "", nb), re.sub(r"\D", "", nr)
+    return base.lstrip("0") == pb.lstrip("0") and reed == pr and a == str(ano)

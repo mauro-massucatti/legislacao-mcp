@@ -18,6 +18,50 @@ que inventa redação de artigo, e o do normas.leg.br, parado em 2024 no Código
 | `legislacao_historico` | histórico legislativo, para interpretação histórica | Câmara e Senado |
 | `legislacao_tarefa` | recolhe o resultado de uma consulta que passou de 45 s | |
 
+## Texto do Planalto (`legislacao_artigo`)
+
+**Duas numerações no mesmo texto.** O compilado da CLT traz primeiro o
+Decreto-Lei 5.452/1943 que a aprova (art. 1º "Fica aprovada...", art. 2º "entra
+em vigor") e só depois a Consolidação, com numeração própria; o mesmo acontece
+nos decretos que aprovam regulamento (Decreto 9.580/2018, o RIR) e na
+Constituição, que recomeça no ADCT. O texto é dividido onde a numeração volta ao
+art. 1º depois de um marco ("Este texto não substitui o publicado no DOU" ou um
+título como ANEXO, CONSOLIDAÇÃO, REGULAMENTO, ATO DAS DISPOSIÇÕES). A parte
+principal é o anexo quando o ato tem até 15 artigos e diz "fica aprovado"; nos
+demais casos, o próprio ato (na Constituição, o texto permanente). Parâmetro
+`parte`: `principal` (padrão), `ato` ou `anexo`. Quando o número existe nas duas
+partes, a resposta traz `parte`, `mesmo_numero_em_outra_parte` e
+`aviso_numeracao`; nas normas com numeração única, a resposta não muda. Código
+Penal, CPP, LINDB, Código Civil, CPC, CTN e Lei 6.404/1976 têm numeração única
+(conferido em 10/12/2026).
+
+**Decreto-lei.** Além da raiz `decreto-lei/`, o Planalto tem uma pasta por
+período (`decreto-lei/1937-1946/`, `decreto-lei/1965-1988/`), com nome de
+arquivo de 4 ou 3 dígitos (`del2398`, `del093`), e um índice de cada período
+(`_quadro.htm`, cerca de 1 MB, guardado 3 dias) que dá o endereço exato; é por
+ele que se busca primeiro, e os padrões ficam de reserva. A numeração recomeçou
+em 1965: `decreto-lei/del0025.htm` é o DL 25/1937 e
+`decreto-lei/1965-1988/del0025.htm`, o DL 25/1966.
+
+**Conferência do cabeçalho.** Toda página (e todo texto guardado) só é aceita se
+o título não disser outro número ou outro ano ("DECRETO-LEI Nº 25, DE 30 DE
+NOVEMBRO DE 1937" é recusado para o DL 25/1966). Se só houver a norma trocada,
+o erro diz isso, em vez de devolver o texto. Título que não se consegue ler
+passa, com `aviso_cabecalho` na resposta.
+
+**Rede.** O Planalto deixa pendurado quem se apresenta como `curl/...` ou
+`python-httpx/...`; o servidor se identifica (`Mozilla/5.0 (Macintosh)
+legislacao-mcp/0.1 (Massucatti e Advogados)`) com `Accept` e `Accept-Language`
+de navegador. Pedidos em fila, 0,3 s entre um e outro; 8 s para conectar e 20 s
+para a página chegar; a busca inteira tem 35 s. Erro de conexão (inclusive
+reset) repete uma vez, 1 s depois; 429 e 5xx, uma vez, até 4 s depois; página
+que não chega no prazo não se repete. Rede instável vira "O Planalto não
+respondeu de forma estável", e não "não achei".
+
+**Artigo com letra.** `Art. 4 o -A.` (Lei 6.404/1976) e `Art. 3º-A` (LC 123)
+são achados, e o art. 4º não arrasta mais o 4º-A junto; o travessão antigo
+(`Art. 13 - A Carteira...`, CLT) não vira letra.
+
 ## Histórico legislativo (`legislacao_historico`)
 
 Entrada: a lei (`Lei 13.874/2019`, `LC 182/2021`, apelido como `lei da
