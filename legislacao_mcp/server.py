@@ -26,18 +26,21 @@ from .tarefas import Gestor
 
 
 def _como_texto(valor: object) -> object:
-    """O cliente MCP converte "1033" em inteiro e "1.033" em decimal antes de enviar; o servidor
-    aceita o inteiro e recusa o decimal com instrução clara, porque 1.050 viraria 1.05 (09/10/2026)."""
+    """O esquema declara texto ("type": "string"), para o cliente não converter "1.033" em decimal.
+    Até 10/12/2026 era "texto ou inteiro" (anyOf), que o Claude Code descarta ao montar a chamada:
+    sem tipo, "1.033" virava 1.033 e a chamada falhava (16 conversas). Inteiro que ainda chegue vira
+    texto; decimal continua recusado com instrução, porque 1.050 viraria 1.05 (09/10/2026)."""
     if isinstance(valor, bool):
         return valor
     if isinstance(valor, int):
         return str(valor)
     if isinstance(valor, float):
-        raise ValueError("artigo com ponto foi convertido em decimal pelo cliente; envie como texto sem ponto ('1033')")
+        raise ValueError("número com ponto foi convertido em decimal pelo cliente; envie como texto ('1.033' ou '1033')")
     return valor
 
 
-Artigo = Annotated[str | int, BeforeValidator(_como_texto)]
+Artigo = Annotated[str, BeforeValidator(_como_texto)]
+Texto = Annotated[str, BeforeValidator(_como_texto)]
 
 server = MCPServer(
     name="legislacao",
@@ -102,7 +105,7 @@ NormaArg = Annotated[str | None, Field(description="A norma por extenso ou apeli
 async def legislacao_artigo(
     artigo: Annotated[Artigo, Field(description="Número do artigo: '116', '1.033', '1033', '116-A'.")],
     norma: NormaArg = None,
-    tipo: Tipo | None = None, numero: str | int | None = None, ano: str | int | None = None,
+    tipo: Tipo | None = None, numero: Texto = None, ano: Texto = None,
     com_alteracoes: bool = True,
     parte: Annotated[Literal["principal", "ato", "anexo"], Field(description="Só para textos com duas numerações (CLT, decreto que aprova regulamento, Constituição e ADCT): 'principal' (padrão: na CLT, a Consolidação; no decreto, o regulamento anexo; na Constituição, o texto permanente), 'ato' (o decreto-lei ou decreto de aprovação; na Constituição, o texto permanente) ou 'anexo' (a Consolidação, o regulamento, o ADCT).")] = "principal",
 ) -> str:
@@ -149,7 +152,7 @@ async def legislacao_artigo(
 @server.tool(annotations=SO_LEITURA)
 async def legislacao_norma(
     norma: NormaArg = None,
-    tipo: Tipo | None = None, numero: str | int | None = None, ano: str | int | None = None,
+    tipo: Tipo | None = None, numero: Texto = None, ano: Texto = None,
 ) -> str:
     """Ficha de uma norma federal pelo Senado: nome oficial, ementa, data, apelidos, publicação no DOU, quantas normas posteriores a atingiram, e o endereço do texto no Planalto. Use para confirmar número, data e ementa antes de citar."""
     try:
@@ -175,8 +178,8 @@ async def legislacao_norma(
 @server.tool(annotations=SO_LEITURA)
 async def legislacao_alteracoes(
     norma: NormaArg = None,
-    tipo: Tipo | None = None, numero: str | int | None = None, ano: str | int | None = None,
-    artigo: Annotated[Artigo | None, Field(description="Restringe ao artigo, ex.: '116'.")] = None,
+    tipo: Tipo | None = None, numero: Texto = None, ano: Texto = None,
+    artigo: Annotated[Artigo, Field(description="Restringe ao artigo, ex.: '116'.")] = None,
     limite: Annotated[int, Field(ge=1, le=200)] = 50,
 ) -> str:
     """Histórico das normas posteriores que alteraram, revogaram, regulamentaram ou se correlacionam com uma norma federal (ou com um artigo dela), segundo o Senado, com os dispositivos atingidos. Use para saber desde quando vale uma redação ou se houve revogação."""
@@ -193,7 +196,7 @@ async def legislacao_alteracoes(
 async def legislacao_historico(
     norma: NormaArg = None,
     proposicao: Annotated[str | None, Field(description="A proposição, em vez da norma: 'MPV 881/2019', 'PL 6229/2005', 'PLS 166/2010', 'PLP 146/2019'.")] = None,
-    tipo: Literal["lei", "lc"] | None = None, numero: str | int | None = None, ano: str | int | None = None,
+    tipo: Literal["lei", "lc"] | None = None, numero: Texto = None, ano: Texto = None,
     emendas: Annotated[bool, Field(description="Lista as emendas (autor, resumo, link). Sem isso vêm só as contagens.")] = False,
     buscar_emendas: Annotated[str | None, Field(description="Filtra as emendas pelo resumo, autor ou dispositivo, ex.: 'art. 50', 'Paulo Pimenta', 'EMA'. O resumo é o começo do texto da emenda, não o inteiro teor.")] = None,
     limite_emendas: Annotated[int, Field(ge=1, le=100)] = 50,

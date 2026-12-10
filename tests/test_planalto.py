@@ -387,3 +387,28 @@ async def test_live_dl_25_de_1966_nao_e_o_de_1937():
 async def test_live_lsa_art_4_a():
     d = json.loads(await S.legislacao_artigo(artigo="4-A", norma="lei das sa", com_alteracoes=False))
     assert "companhia aberta" in d["texto"]
+
+
+# Esquema dos números (10/12/2026): "texto ou inteiro" (anyOf) é descartado pelo Claude Code,
+# que então mandava "1.033" como decimal. O esquema declara texto; inteiro ainda é aceito.
+
+async def test_esquema_declara_texto_nos_numeros():
+    from legislacao_mcp import server as S
+
+    for t in await S.server.list_tools():
+        props = t.input_schema["properties"]
+        for campo in ("artigo", "numero", "ano"):
+            if campo in props:
+                assert props[campo].get("type") == "string", (t.name, campo, props[campo])
+                assert "anyOf" not in props[campo], (t.name, campo)
+
+
+async def test_inteiro_aceito_e_decimal_recusado_com_instrucao():
+    from legislacao_mcp import server as S
+
+    with pytest.raises(Exception, match="decimal"):
+        await S.server.call_tool("legislacao_artigo", {"artigo": 1.033, "norma": "código civil"})
+    with pytest.raises(Exception, match="decimal"):
+        await S.server.call_tool("legislacao_norma", {"tipo": "lei", "numero": 14.13, "ano": 2021})
+    assert S._como_texto(1033) == "1033"
+    assert S._como_texto("1.033") == "1.033"
