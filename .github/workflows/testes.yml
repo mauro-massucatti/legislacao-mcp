@@ -1,0 +1,27 @@
+# Verificação automática: roda os testes sem rede (os marcados "live" ficam de fora pelo pyproject.toml).
+# Só passa a valer quando o repositório for publicado no GitHub.
+# As versões das ações abaixo não foram conferidas na origem: conferir antes de publicar.
+name: testes
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - run: uv run --locked pytest -q
