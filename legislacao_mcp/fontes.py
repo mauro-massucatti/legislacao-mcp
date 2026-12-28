@@ -127,8 +127,13 @@ async def ficha(tipo: str, numero: str, ano: str) -> dict:
     if not docs:
         raise ErroLegislacao(f"O Senado respondeu sem registro de {tipo} {numero}/{ano}: a norma pode não estar na base dele, ou a "
                              "resposta pode ter falhado.")
-    det = await senado(f"legislacao/{docs[0]['id']}")
-    d = _lista(det.get("DetalheDocumento", {}).get("documentos", {}).get("documento"))[0]
+    try:
+        det = await senado(f"legislacao/{docs[0]['id']}")
+        d = _lista(det["DetalheDocumento"]["documentos"]["documento"])[0]
+    except (AttributeError, IndexError, KeyError, TypeError):
+        d = None
+    if not isinstance(d, dict):                                     # o texto do Planalto sai do mesmo jeito, com o aviso
+        raise ErroLegislacao("O Senado respondeu em formato inesperado.")
     return d
 
 
@@ -156,9 +161,10 @@ def alteracoes(det: dict, artigo: str | None = None, maximo: int | None = 30) ->
 
 
 def _artigos_do_senado(dispositivo: str) -> list[str]:
-    """Rótulos dos artigos do endereço, "22-A" para "Art. 22-A, § 1" e também para "Art. 22A"."""
+    """Rótulos dos artigos do endereço, "22-A" para "Art. 22-A, § 1" e também para "Art. 22A"; em "Art. 5 e Art. 6", o "e" é
+    conjunção."""
     return [m[1].replace(".", "") + (f"-{m[2].upper()}" if m[2] else "")
-            for m in re.finditer(r"(?i)\bart\.?\s*(\d+(?:\.\d{3})*)(?:\s?[º°])?(?:\s?-?([a-z]{1,2})(?![\w-]))?(?![\d-])", dispositivo)]
+            for m in re.finditer(r"(?i)\bart\.?\s*(\d+(?:\.\d{3})*)(?:\s?[º°])?(?:(?:\s?-)?([a-z]{1,2})(?![\w-]))?(?![\d-])", dispositivo)]
 
 
 # O "o" do ordinal só se aceita minúsculo e até o 9 ("5o" e, em texto copiado da página, "4 o -A"): em "337O" pode ser a letra do
@@ -277,11 +283,11 @@ def _dispositivos_do_bloco(bloco: str) -> list[tuple[tuple[str, ...], str, str]]
                 atual = ("§único" if m[3] else "§" + m[1] + (m[2] or "").lower(),)
             else:
                 valor = str(_romano(m[1])) if tipo == "i" else m[1]
-                if tipo == "i" and len(atual) == 2 and atual[1][0] == "a":
-                    mae = atual                                         # incisos dentro da alínea a (CLT, art. 652)
+                if tipo == "i" and len(atual) > 1 and atual[1][0] == "a":
+                    atual = mae = atual[:2]                             # incisos dentro da alínea a (CLT, art. 652)
                 elif tipo == "a" and len(mae) == 2 and mae[0] == atual[0] and len(valor) == 1 and ord(valor) == ord(mae[1][1]) + 1:
                     atual = mae = (mae[0], "a" + valor)                 # e a alínea b que volta depois deles
-                atual = (*(x for x in atual if x[0] in "c§" or (tipo != "i" and x[0] == "i") or (tipo == "t" and x[0] == "a")),
+                atual = (*(x for x in atual if x[0] in "c§" or (tipo != "i" and x[0] == "i") or (tipo != "a" and x[0] == "a")),
                          tipo + valor + (m[2] or "").lower() if tipo != "t" else tipo + valor)
             break
         saida.append((atual, linha, nua[fim:]))
@@ -296,7 +302,7 @@ def _tem_texto(linha: str, corpo: str) -> bool:
             corpo = corpo[lido[2]:].lstrip(" .-–")
         corpo = next((corpo[m.end():] for _, p in _PREFIXOS if (m := p.match(corpo))), corpo)
         corpo = re.sub(r"^\s*(?:§|Art\b\.?)?\s*[\d.]*\s?[º°]?(?=\W*$)", "", corpo)
-    corpo = re.sub(r"\([^()]*\)|(?i:vig[êe]ncia|(?:revogad|vetad|suprimid)[oa]s?\b[^\n]*)", "", corpo)
+    corpo = re.sub(r"\([^()]*\)|(?i:vig[êe]ncia|(?:revogad|vetad|suprimid)[oa]s?\b(?=\W*$|\s+(?:pel[ao]s?|por|n[ao]s?|em|conforme)\b)[^\n]*)", "", corpo)
     return re.search(r"\w", corpo) is not None
 
 
@@ -1267,7 +1273,7 @@ def _transcricoes(texto: str) -> tuple[list[tuple[int, int, bool]], list[int]]:
     return pares, anuncios
 
 
-_NUMERO_TROCADO = re.compile(r"\s*\[\[texto anterior ou revogado: (?:Art|ART)[ .]*\d[\d.]*\s?[º°o]?(?:-[A-Z])?[ .]*\]\]\s*(?=\d)")
+_NUMERO_TROCADO = re.compile(r"\s*\[\[texto anterior ou revogado: (?:Art|ART)[ .]*\d[\d.]*\s?[º°o]?(?:-[A-Z])?[ .]*\]\]\s*(?=\d+(?:\.\d{3})*(?:-[A-Z])?\s?[º°.])")
 
 
 def _continua_aspa(texto: str, par: tuple[int, int, bool], n: int) -> bool:
@@ -1376,10 +1382,10 @@ def _marcar_citados(abre: list[dict], texto: str) -> None:
                     x["citado"] = True
                 i = fim
                 continue
+            for x in abre[i:fim]:                                       # a numeração segue por dentro da transcrição: pode ser das duas
+                x["duvida"] = x["anunciada"] and x["continua_aspa"]
             if depois is None:
                 decidida = a["aspa"]                                    # nada depois que diga de quem é a numeração
-                for x in abre[i:fim]:
-                    x["duvida"] = x["anunciada"] and x["continua_aspa"]
         ate = None
         if ultimo and a["rotulo"] != "1":
             if a["n"] not in (ultimo, ultimo + 1):
@@ -1556,7 +1562,8 @@ def partes(texto: str) -> list[dict]:
     cortes: list[tuple[int, str]] = []
     maior, anterior = 0, 0
     for i, (pos, num, com_letra) in enumerate(cabs):
-        fim_do_ato = maior >= 1 and num not in (maior, maior + 1) and _ASSINATURA.search(texto, anterior, pos)
+        assinatura = _ASSINATURA.search(texto, anterior, pos) if maior >= 1 else None
+        fim_do_ato = assinatura and (num not in (maior, maior + 1) or _titulo_de_anexo(texto[assinatura.end():pos]) is not None)
         if maior >= 1 and (num == 1 or fim_do_ato):
             marcos = [m for m in _MARCO.finditer(texto, anterior, pos) if not _ANEXO_CITADO.match(texto, m.start())]
             titulos = [m.group(0).strip() for m in marcos if not _NOTA_PUBLICACAO.match(m.group(0))]

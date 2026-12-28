@@ -270,10 +270,11 @@ async def test_nota_de_revogacao_em_minuscula_sozinha_no_alto(monkeypatch):
 
 # ---------------- resposta ----------------
 
-@pytest.mark.parametrize("html", ["<p>Art. 1º R.</p>", "<p>Art. 1º Altera:</p><p>“Art. 99. X.” (NR)</p>"])
-async def test_senado_fora_do_ar_tambem_se_diz_quando_o_artigo_nao_aparece(monkeypatch, html):
+@pytest.mark.parametrize("html,transcrito", [("<p>Art. 1º R.</p>", False), ("<p>Art. 1º Altera:</p><p>“Art. 99. X.” (NR)</p>", True)])
+async def test_senado_fora_do_ar_tambem_se_diz_quando_o_artigo_nao_aparece(monkeypatch, html, transcrito):
     r = await resposta(monkeypatch, "<p>Revogada pela Lei nº 9, de 2026</p>" + html, "99", erro="Senado indisponível.")
     assert "erro" in r and "indisponível" in r["alteracoes_no_artigo_segundo_o_senado"] and "aviso_norma" in r
+    assert ("trecho_de_outra_lei" in r) is transcrito
 
 
 async def test_lista_vazia_do_senado_se_pergunta_de_novo(monkeypatch):

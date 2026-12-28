@@ -142,6 +142,57 @@ def test_disposicao_transitoria_fora_da_constituicao_nao_manda_ao_adct():
         F.numero_do_artigo("5º do Ato das Disposições Constitucionais Transitórias")
 
 
+# ---------------- cruzamento com o Senado ----------------
+
+def test_incisos_dentro_da_alinea_a():
+    """CLT, art. 652, página real: a alínea "a" tem os incisos I a V."""
+    caminhos = list(dict.fromkeys(c for c, *_ in F._dispositivos_do_bloco(amostra("del5452-art652-a-b"))))
+    assert [c for c in caminhos if c[-1].startswith("i")] == [("caput", "aa", f"i{n}") for n in range(1, 6)]
+    assert caminhos[-1] == ("caput", "ab")
+
+
+def test_conjuncao_nao_vira_letra_do_artigo():
+    assert F._artigos_do_senado("Art. 5º e Art. 6º") == ["5", "6"] and F._artigos_do_senado("Art. 5º a Art. 7º") == ["5", "7"]
+    assert F._artigos_do_senado("Art. 22A") == F._artigos_do_senado("Art. 22 -A") == ["22-A"]                # controle
+
+
+def test_frase_que_comeca_por_revogada_nao_e_dispositivo_vazio():
+    alt = F.alteracoes({"vides": {"vide": [vide("Lei nº 9 de 01/06/2026", "", ("Art. 3, § 1", "Revogação"))]}}, maximo=None)
+    assert F.nao_incorporadas(alt, "Art. 3º A.\n§ 1º Revogada a autorização, o titular devolverá o documento.", 2024)
+    assert not F.nao_incorporadas(alt, "Art. 3º A.\n§ 1º Revogado pela Lei nº 9, de 2026.", 2024)            # controle
+
+
+@pytest.mark.parametrize("detalhe", [{}, {"DetalheDocumento": {"documentos": None}}, {"DetalheDocumento": {"documentos": {"documento": []}}}])
+async def test_ficha_malformada_do_senado_nao_derruba_a_consulta(monkeypatch, detalhe):
+    async def _senado(caminho, params=None):
+        return detalhe if params is None else {"ListaDocumento": {"documentos": {"documento": [{"id": "1", "norma": "LEI-9-2026-01-01"}]}}}
+
+    async def _texto(*x):
+        return "https://planalto/x.htm", "Art. 1º Texto."
+    monkeypatch.setattr(F, "senado", _senado)
+    monkeypatch.setattr(F, "texto_planalto", _texto)
+    r = json.loads(await S.legislacao_artigo(artigo="1", norma="Lei 9/2026"))
+    assert r["texto"] == "Art. 1º Texto." and "formato inesperado" in r["alteracoes_no_artigo_segundo_o_senado"]
+
+
+# ---------------- recorte ----------------
+
+def test_quantidade_depois_de_cabecalho_riscado_nao_e_numero_de_artigo():
+    t = L("<p>Art. 6º Base.</p><p><s>Art. 7º</s> 30 dias para recorrer.</p><p>Art. 8º Fim.</p>")
+    assert F.localizar_artigo(t, "30") is None and "30 dias" in F.localizar_artigo(t, "7")["texto"]
+
+
+def test_modelo_anexo_que_continua_a_numeracao_e_outra_parte():
+    t = L("<p>Art. 1º A.</p><p>Art. 2º B.</p><p>Brasília, 1 de maio de 2026.</p><p>ANEXO I</p><p>MODELO</p><p>Art. 3º Do modelo.</p>")
+    assert F.localizar_artigo(t, "3", "ato") is None and F.localizar_artigo(t, "3", "anexo")["parte"] == "ANEXO I"
+
+
+def test_artigo_do_meio_da_transcricao_declara_a_duvida():
+    t = L("<p>Art. 5º A Lei X passa a vigorar com a seguinte redação:</p><p>“Art. 5º Externa.</p><p>Art. 6º Externa também.</p>"
+          "<p>Art. 7º Ainda externa.” (NR)</p><p>Art. 8º Própria.</p>")
+    assert "aviso_recorte" in F.localizar_artigo(t, "6") and "aviso_recorte" not in F.localizar_artigo(t, "8")
+
+
 # ---------------- apelidos ----------------
 
 @pytest.mark.parametrize("apelido,norma", [
