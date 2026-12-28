@@ -147,7 +147,7 @@ def alteracoes(det: dict, artigo: str | None = None) -> list[dict]:
 def numero_do_artigo(artigo: str) -> str:
     """'art. 1.052-A' vira '1052-A'. Parágrafo, inciso ou ADCT junto do número é erro com instrução: antes, "50, § 1º"
     respondia que o artigo não existia, e no Senado virava "501"."""
-    n = _rotulo(artigo)
+    n = _rotulo(str(artigo).strip(" \"'“”-"))              # "1845" entre aspas e "1082-" já chegaram assim
     if re.fullmatch(r"\d+(?:-?[A-Z]{1,2})?", n):
         return re.sub(r"^(\d+)-?([A-Z]+)$", r"\1-\2", n)
     if re.search(r"(?i)adct|transit", str(artigo)):

@@ -1,13 +1,15 @@
 """Revisão independente de 28/12/2026: casos em que o conector devolvia texto errado de lei sem avisar.
-As amostras são recortes pequenos das páginas do Planalto, com a marcação original."""
+Em `amostras/` há recortes reais das páginas do Planalto (28/12/2026); os demais casos são escritos à mão."""
 import json
 import os
+from pathlib import Path
 
 import pytest
 
 from legislacao_mcp import fontes as F
 from legislacao_mcp import server as S
 
+AMOSTRAS = Path(__file__).parent / "amostras"
 M = "[[texto anterior ou revogado: "
 
 
@@ -183,7 +185,7 @@ async def test_data_da_consulta_e_a_do_texto_guardado(monkeypatch, tmp_path):
 # ---------------- número do artigo e nome da norma ----------------
 
 @pytest.mark.parametrize("entrada,saida", [("1.033", "1033"), ("art. 5º", "5"), ("5o", "5"), ("1.052-A", "1052-A"),
-                                           ("1078-a", "1078-A"), ("50A", "50-A"), ("Art. 5º-A", "5-A")])
+                                           ("1078-a", "1078-A"), ("50A", "50-A"), ("Art. 5º-A", "5-A"), ('"1845"', "1845"), ("1082-", "1082")])
 def test_numero_do_artigo(entrada, saida):
     assert F.numero_do_artigo(entrada) == saida
 
@@ -219,3 +221,34 @@ def test_acentos_com_declaracao_ausente_ou_errada(b):
 
 def test_lei_8666_so_existe_com_sufixo_cons():
     assert F.candidatos("lei", "8666", "1993")[-1].endswith("/leis/l8666cons.htm")
+
+
+# ---------------- recortes reais ----------------
+
+def _amostra(nome):
+    return F.limpar_planalto(F._decodificar((AMOSTRAS / nome).read_bytes()))
+
+
+def test_amostra_lc_123_limite_antigo_todo_marcado():
+    antiga, vigente = [x for x in _amostra("lcp123-art3-II.htm").split("\n") if x]
+    assert antiga.startswith(M + "II - ") and "R$ 3.600.000,00" in antiga and antiga.endswith("]]")
+    assert "[[" not in vigente and "R$ 4.800.000,00" in vigente
+
+
+def test_amostra_cpc_1973_artigos_revogados_em_bloco():
+    t = _amostra("l5869-arts1073a1077.htm")
+    for n in ("1073", "1074", "1075", "1076", "1077"):
+        bloco = F.extrair_artigo(t, n)
+        assert bloco.startswith(M + "Art. 1." + n[1:]) and bloco.count("Art. 1.") == 1
+
+
+def test_amostra_lgpd_57_com_numero_partido():
+    t = _amostra("l13709-arts56a58.htm")
+    assert "(VETADO)" in F.extrair_artigo(t, "57")
+    assert F.extrair_artigo(t, "56") == "Art. 56. (VETADO)."
+
+
+def test_lei_e_lei_complementar_de_mesmo_numero_nao_se_trocam():
+    assert all("/lcp/" not in u for u in F.candidatos("lei", "123", "2006"))
+    assert all("/lcp/" in u for u in F.candidatos("lc", "123", "2006"))
+    assert S._resolver("Lei Complementar 123/2006", None, None, None) != S._resolver("Lei 123/2006", None, None, None)
