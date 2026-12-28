@@ -163,30 +163,36 @@ async def legislacao_artigo(
     except F.ErroLegislacao as e:
         return f"Erro: {e}"
     situacao = F.situacao_no_topo(texto)
-    if bloco is None:
-        transcrito = F.artigo_so_transcrito(texto, numero_artigo)
-        if transcrito:
-            return _ok({"erro": f"A norma pedida não tem art. {artigo} próprio: o número só aparece como artigo de outra "
-                                "lei, que ela altera ou transcreve.", "url": url, "trecho_de_outra_lei": transcrito[:3000],
-                        "dica": "Peça o artigo na lei alterada, que traz a redação vigente."})
-        if parte != "principal":
-            return _ok({"erro": f"Não localizei o art. {artigo} na parte '{parte}' do texto do Planalto.", "url": url,
-                        "partes_do_texto": [p["rotulo"] for p in F.partes(texto)]})
-        return _ok({"erro": f"Não localizei o art. {artigo} no texto do Planalto.", "url": url,
-                    "dica": "Confira o número; artigos acrescidos usam letra (ex.: 1.052-A)."})
-    r = {"norma": f"{t} {n}/{a}".strip(), "artigo": artigo, "fonte": url, "consultado_em": consultado,
-         "texto": _abreviar(bloco, texto.rstrip().endswith(bloco))}
+    avisos = {}
     if situacao or revogada:
-        r["aviso_norma"] = ("Atenção, norma inteira: " + "; ".join(
+        avisos["aviso_norma"] = ("Atenção, norma inteira: " + "; ".join(
             x for x in (situacao and f"o Planalto diz '{situacao}'", revogada and f"o Senado registra revogação por {revogada}")
             if x) + ". Não cite como direito vigente sem conferir.")
     elif mencao := F.mencao_de_revogacao_no_topo(texto):
-        r["aviso_mencao_no_topo"] = (f"O alto da página traz '{mencao}', que parece tratar de um dispositivo, e não da norma "
-                                     "inteira. Confira na fonte.")
-    if F.OCULTO in bloco or texto.startswith(F.AVISO_ESTILO):
-        r["aviso_marcacao"] = ("Não foi possível determinar a marcação de parte desta página (trecho oculto ou risco por regra de "
-                               "estilo que o conector não interpreta). Confira na fonte, na tela, o que está riscado antes de citar.")
-    if fora := F.nao_incorporadas(todas, bloco, time.localtime().tm_year - 2):
+        avisos["aviso_mencao_no_topo"] = (f"O alto da página traz '{mencao}'. Pode tratar só de um dispositivo, mas não se pôde "
+                                          "excluir que seja a norma inteira. Confira na fonte.")
+    if bloco is None:
+        # o que não se conferiu também se diz quando o artigo não aparece
+        resto = avisos | ({"alteracoes_no_artigo_segundo_o_senado": alt} if isinstance(alt, str) else {})
+        if parte == "anexo" and len(F.partes(texto)) == 1:
+            return _ok({"erro": f"O texto tem uma numeração só: não reconheci anexo com artigos próprios de onde tirar o art. {artigo}.",
+                        "url": url, "dica": "Para o texto da própria norma, chame sem 'parte'.", **resto})
+        transcrito = F.artigo_so_transcrito(texto, numero_artigo) if parte != "anexo" else None
+        if transcrito:
+            return _ok({"erro": f"A norma pedida não tem art. {artigo} próprio: o número só aparece como artigo de outra "
+                                "lei, que ela altera ou transcreve.", "url": url, "trecho_de_outra_lei": transcrito[:3000],
+                        "dica": "Peça o artigo na lei alterada, que traz a redação vigente.", **resto})
+        if parte != "principal":
+            return _ok({"erro": f"Não localizei o art. {artigo} na parte '{parte}' do texto do Planalto.", "url": url,
+                        "partes_do_texto": [p["rotulo"] for p in F.partes(texto)], **resto})
+        return _ok({"erro": f"Não localizei o art. {artigo} no texto do Planalto.", "url": url,
+                    "dica": "Confira o número; artigos acrescidos usam letra (ex.: 1.052-A).", **resto})
+    r = {"norma": f"{t} {n}/{a}".strip(), "artigo": artigo, "fonte": url, "consultado_em": consultado,
+         "texto": _abreviar(bloco, texto.rstrip().endswith(bloco)), **avisos}
+    if F.OCULTO in bloco or F.marcacao_incerta(texto):
+        r["aviso_marcacao"] = ("Não foi possível determinar a marcação de parte desta página (trecho oculto, regra de estilo que o "
+                               "conector não interpreta ou folha de estilo externa que ele não leu). Confira na fonte, na tela, o que está riscado antes de citar.")
+    if fora := F.nao_incorporadas(todas, bloco, F.hoje().year - 2):
         def lista(xs):
             return "; ".join(f"{x['norma']} ({', '.join(x['dispositivos'][:6])}"
                              + (f" e mais {len(x['dispositivos']) - 6}" if len(x["dispositivos"]) > 6 else "") + ")" for x in xs)
@@ -199,10 +205,13 @@ async def legislacao_artigo(
     if F.nota_de_vigencia(bloco):
         r["aviso_vigencia"] = ("Há nota de vigência ou de produção de efeitos no artigo: o Planalto risca a redação antiga "
                                "assim que a nova é publicada, ainda que esta só valha depois. Confira a data de início.")
+    if por_vir := F.vigencia_por_vir(texto):
+        r["aviso_vigencia_da_norma"] = (f"A vigência da própria norma ({por_vir['onde']}) traz data ou prazo que ainda pode não ter "
+                                        f"chegado: '{por_vir['trecho']}'. Confira se alcança este artigo antes de citá-lo como em vigor.")
     # campos novos só quando há o que dizer: as respostas das normas comuns ficam como eram
     if F.anexo_depois(texto, bloco):
         r["aviso_anexo"] = "Depois deste artigo, o último, a norma traz anexo, que não faz parte dele e não foi reproduzido: veja a fonte."
-    for k in ("aviso_recorte", "parte", "aviso_parte", "mesmo_numero_em_outra_parte", "partes_do_texto"):
+    for k in ("aviso_recorte", "aviso_revogacao_em_conjunto", "parte", "aviso_parte", "mesmo_numero_em_outra_parte", "partes_do_texto"):
         if k in achado:
             r[k] = achado[k]
     if "mesmo_numero_em_outra_parte" in achado:
@@ -214,7 +223,9 @@ async def legislacao_artigo(
         r["aviso_cabecalho"] = ("Não consegui ler número e ano no título da página do Planalto; confira na fonte "
                                 "se é a norma pedida.")
     r["alteracoes_no_artigo_segundo_o_senado"] = alt
-    r["observacao"] = "Trechos entre [[ ]] são redação anterior ou revogada, riscada no Planalto. Cite com a data de consultado_em."
+    r["observacao"] = "Trechos entre [[ ]] são redação anterior ou revogada, riscada no Planalto. " + (
+        "Cite com a data de consultado_em." if consultado else
+        "A data da consulta não pôde ser determinada (o texto guardado foi trocado durante a leitura): repita a consulta antes de citar.")
     return _ok(r)
 
 
