@@ -71,31 +71,41 @@ passa, com `aviso_cabecalho` na resposta.
 
 **Rede.** O Planalto deixa pendurado quem se apresenta como `curl/...` ou
 `python-httpx/...`; o servidor se identifica (`Mozilla/5.0 (Macintosh)
-legislacao-mcp/0.1 (Massucatti e Advogados)`) com `Accept` e `Accept-Language`
+legislacao-mcp/0.1`) com `Accept` e `Accept-Language`
 de navegador. Pedidos em fila, 0,3 s entre um e outro; 8 s para conectar e 20 s
 para a página chegar; a busca inteira tem 35 s. Erro de conexão (inclusive
 reset) repete uma vez, 1 s depois; 429 e 5xx, uma vez, até 4 s depois; página
 que não chega no prazo não se repete. Rede instável vira "O Planalto não
 respondeu de forma estável", e não "não achei".
 
-**Artigo com letra.** `Art. 4 o -A.` (Lei 6.404/1976) e `Art. 3º-A` (LC 123)
-são achados, e o art. 4º não arrasta mais o 4º-A junto; o travessão antigo
-(`Art. 13 - A Carteira...`, CLT) não vira letra.
+**Artigo com letra e faixas.** `Art. 4 o -A.` (Lei 6.404/1976), `Art. 3º-A` (LC
+123) e a letra sem hífen, `Art. 22A.` (Lei 8.212/1991), são achados, e o artigo
+anterior não os arrasta junto; o travessão antigo (`Art. 13 - A Carteira...`,
+CLT) não vira letra. `Arts. 52 a 58 (Revogados...)`, com ou sem letras, responde
+por cada artigo da faixa. Pedido ambíguo (`5º II`, `1.2`) vira instrução.
 
 **Texto riscado.** Tudo o que a página mostra riscado (por `<strike>`, `<s>`,
-`<del>` ou por estilo, como na LC 123/2006 e na LC 214/2025) sai entre
-`[[texto anterior ou revogado: ...]]`, linha a linha.
+`<del>`, por estilo ou por classe) sai entre `[[texto anterior ou revogado:
+...]]`, linha a linha. Trecho que a página esconde é omitido, com indicação no
+lugar. Quando o conector não sabe aplicar a regra de estilo ou há trecho
+escondido, a resposta traz `aviso_marcacao`.
 
 **Artigo de outra lei.** Lei que altera outra transcreve artigos dela. O número
 que só aparece na transcrição vira erro, com o trecho em `trecho_de_outra_lei`;
-o reconhecimento usa as aspas e a volta da numeração, e é heurístico.
+o reconhecimento usa a frase que anuncia a alteração, as aspas e a volta da
+numeração, e é heurístico. Sem sinal suficiente, o artigo vem com
+`aviso_recorte`.
 
 **Avisos na resposta.** `consultado_em` é o dia em que a página foi baixada (o
 texto fica guardado até 3 dias). `aviso_norma`: norma revogada por inteiro ou MP
-convertida. `aviso_alteracao_nao_incorporada`: o Senado registra, nos dois
-últimos anos ou no atual, mudança no artigo que o Planalto ainda não mostra (vigência
-futura ou atraso). `aviso_vigencia`: há nota de vigência ou de produção de
-efeitos. A falta de aviso não prova que nada mudou.
+convertida; `aviso_mencao_no_topo`: o alto da página fala em revogação, mas de um
+dispositivo. `aviso_alteracao_nao_incorporada`: o Senado registra, nos dois
+últimos anos ou no atual, mudança em um dispositivo do artigo cuja nota o
+Planalto ainda não traz naquele dispositivo (vigência futura ou atraso).
+`aviso_vigencia`: há nota de vigência ou de produção de efeitos. `aviso_anexo`:
+depois do último artigo há anexo, não reproduzido. Os avisos são calculados sobre
+o artigo inteiro, mesmo quando o texto exibido é cortado. A falta de aviso não
+prova que nada mudou.
 
 **Limites.** `Art. (Revogado...)` sem número na página (Lei 11.196/2005, arts.
 84 a 87) dá "não localizei"; o título da seção seguinte pode vir no fim do
