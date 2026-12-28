@@ -151,6 +151,17 @@ def test_incisos_dentro_da_alinea_a():
     assert caminhos[-1] == ("caput", "ab")
 
 
+@pytest.mark.parametrize("texto,caminhos", [
+    ("a) revogada;\nb) revogada. (Redação dada pela Lei nº 9, de 2000)\nI - falta grave;\nII - ausência;",                # CLT, art. 433
+     [("caput", "aa"), ("caput", "ab"), ("caput", "i1"), ("caput", "i2")]),
+    ("I - por metade:\na) o aviso;\nb) a indenização;\nII - na integralidade, as demais.",                               # CLT, art. 484-A
+     [("caput", "i1"), ("caput", "i1", "aa"), ("caput", "i1", "ab"), ("caput", "i2")])])
+def test_inciso_depois_de_alinea_volta_ao_caput(texto, caminhos):
+    """Controle."""
+    achados = dict.fromkeys(c for c, *_ in F._dispositivos_do_bloco("Art. 1º Hipóteses:\n" + texto))
+    assert list(achados)[1:] == caminhos
+
+
 def test_conjuncao_nao_vira_letra_do_artigo():
     assert F._artigos_do_senado("Art. 5º e Art. 6º") == ["5", "6"] and F._artigos_do_senado("Art. 5º a Art. 7º") == ["5", "7"]
     assert F._artigos_do_senado("Art. 22A") == F._artigos_do_senado("Art. 22 -A") == ["22-A"]                # controle

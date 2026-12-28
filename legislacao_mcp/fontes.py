@@ -267,9 +267,12 @@ def _pedacos(linha: str) -> list[str]:
     return saida
 
 
+_ABRE_LISTA = re.compile(r":(?:\s|\]\]|\([^()]*\))*$")
+
+
 def _dispositivos_do_bloco(bloco: str) -> list[tuple[tuple[str, ...], str, str]]:
     """[(caminho como o de _caminho_do_senado, trecho, trecho sem rótulo e sem marcas)] de cada dispositivo do artigo."""
-    saida, atual, mae = [], ("caput",), ("caput",)
+    saida, atual, mae, antes = [], ("caput",), ("caput",), ""
     for linha in (p for x in bloco.split("\n") for p in _pedacos(x)):
         nua, fim = _sem_marcas(linha), 0
         if lido := _ler_rotulo(nua, 0):
@@ -283,14 +286,19 @@ def _dispositivos_do_bloco(bloco: str) -> list[tuple[tuple[str, ...], str, str]]
                 atual = ("§único" if m[3] else "§" + m[1] + (m[2] or "").lower(),)
             else:
                 valor = str(_romano(m[1])) if tipo == "i" else m[1]
-                if tipo == "i" and len(atual) > 1 and atual[1][0] == "a":
-                    atual = mae = atual[:2]                             # incisos dentro da alínea a (CLT, art. 652)
+                if tipo == "i":
+                    if len(atual) == 2 and atual[1][0] == "a":          # "a) conciliar e julgar:" abre incisos (CLT, art. 652);
+                        mae = atual if _ABRE_LISTA.search(antes) else atual[:1]     # "b) revogada." não (CLT, art. 433)
+                    elif atual[:2] != mae:
+                        mae = atual[:1]
+                    atual = mae
                 elif tipo == "a" and len(mae) == 2 and mae[0] == atual[0] and len(valor) == 1 and ord(valor) == ord(mae[1][1]) + 1:
                     atual = mae = (mae[0], "a" + valor)                 # e a alínea b que volta depois deles
-                atual = (*(x for x in atual if x[0] in "c§" or (tipo != "i" and x[0] == "i") or (tipo != "a" and x[0] == "a")),
+                atual = (*(x for x in atual if tipo == "i" or x[0] in "c§i" or (tipo == "t" and x[0] == "a")),
                          tipo + valor + (m[2] or "").lower() if tipo != "t" else tipo + valor)
             break
         saida.append((atual, linha, nua[fim:]))
+        antes = linha if linha.strip() else antes
     return saida
 
 
