@@ -123,8 +123,9 @@ async def ficha(tipo: str, numero: str, ano: str) -> dict:
     return d
 
 
-def alteracoes(det: dict, artigo: str | None = None) -> list[dict]:
-    """As normas posteriores que atingiram a norma (ou só o artigo pedido)."""
+def alteracoes(det: dict, artigo: str | None = None, maximo: int | None = 30) -> list[dict]:
+    """As normas posteriores que atingiram a norma (ou só o artigo pedido). `maximo` limita os dispositivos mostrados
+    por norma; quem analisa o conteúdo pede todos (None)."""
     alvo = None
     if artigo:
         n = re.sub(r"[^0-9A-Za-z-]", "", artigo.lower().replace("º", "").replace("°", ""))
@@ -139,26 +140,35 @@ def alteracoes(det: dict, artigo: str | None = None) -> list[dict]:
         saida.append({
             "norma": v.get("nomeNormaPosterior"), "data": v.get("datAssinatura"),
             "efeito": v.get("comentario"),
-            "dispositivos": [f"{(i.get('dispositivo') or '').strip()} ({i.get('comentario')})" for i in itens][:30],
+            "dispositivos": [f"{(i.get('dispositivo') or '').strip()} ({i.get('comentario')})" for i in itens][:maximo],
         })
-        if len(itens) > 30:
-            saida[-1]["dispositivos_omitidos"] = len(itens) - 30
+        if maximo and len(itens) > maximo:
+            saida[-1]["dispositivos_omitidos"] = len(itens) - maximo
     return saida
+
+
+_ARTIGO_PEDIDO = re.compile(r"(?i)(?:art(?:igo)?\b\.?\s*)?(\d{1,3}(?:\.\s?\d{3})+|\d+)(?:\s?[º°o])?(?:\s?[-‐‑–]\s?([a-z]{1,2})|([a-z]{1,2}))?\.?")
 
 
 def numero_do_artigo(artigo: str) -> str:
     """'art. 1.052-A' vira '1052-A'. Parágrafo, inciso ou ADCT junto do número é erro com instrução: antes, "50, § 1º"
-    respondia que o artigo não existia, e no Senado virava "501"."""
-    n = _rotulo(str(artigo).strip(" \"'“”-"))              # "1845" entre aspas e "1082-" já chegaram assim
-    if re.fullmatch(r"\d+(?:-?[A-Z]{1,2})?", n):
-        return re.sub(r"^(\d+)-?([A-Z]+)$", r"\1-\2", n)
+    respondia que o artigo não existia, e no Senado virava "501"; e "5º II" virava o art. 5º-II, e "1.2", o art. 12."""
+    m = _ARTIGO_PEDIDO.fullmatch(str(artigo).strip(" \"'“”-"))              # "1845" entre aspas e "1082-" já chegaram assim
+    if m and not re.fullmatch(r"(?i)[ivx]{2}", m[3] or ""):
+        letra = (m[2] or m[3] or "").upper()
+        return str(int(re.sub(r"\D", "", m[1]))) + (f"-{letra}" if letra else "")
     if re.search(r"(?i)adct|transit", str(artigo)):
         raise ErroLegislacao(f"Para '{artigo}', informe só o número em 'artigo', norma='constituição' e parte='anexo' (o ADCT).")
-    raise ErroLegislacao(f"Não reconheci o artigo '{artigo}'. Informe só o número ('50', '1.033', '1.052-A'): parágrafos, "
-                         "incisos e alíneas vêm no texto do artigo.")
+    raise ErroLegislacao(f"Não reconheci o artigo '{artigo}'. Informe só o número ('50', '1.033') e, em artigo acrescido, a letra "
+                         "com hífen ('1.052-A'): parágrafos, incisos e alíneas vêm no texto do artigo.")
 
 
 _MUDA_TEXTO = re.compile(r"\((?:Alteração|Acréscimo|Revogação|Revogação de Parte do Texto|Supressão|Renumeração)\)$")
+_ESPECIES = r"Lei\s+Complementar|Lei|Decreto-?\s?lei|Decreto|Medida\s+Provis[óo]ria|Emenda\s+Constitucional"
+_CITA_NORMA = re.compile(rf"(?i)\b({_ESPECIES})\s+n\s?[º°o.]*\s*(\d[\d.]*(?:-\d+)?)([^()\n;]*)")
+_VERBO_DE_ALTERACAO = (r"Reda[çc][ãa]o\s+dada|Nova\s+reda[çc][ãa]o|Inclu[íi]d|Acrescid|Acrescentad|Revogad|Renumerad|Alterad|Suprimid|"
+                       r"Transformad|Restabelecid|Substitu[íi]d")
+_NOTA = re.compile(rf"(?i)\(\s*((?:{_VERBO_DE_ALTERACAO}|{_ESPECIES})[^()\n]*)|\b((?:{_VERBO_DE_ALTERACAO})[^()\n]{{0,160}})")
 
 
 def _data(s: str | None) -> tuple[int, int, int]:
@@ -166,23 +176,116 @@ def _data(s: str | None) -> tuple[int, int, int]:
     return (int(m[3]), int(m[2]), int(m[1])) if m else (0, 0, 0)
 
 
-def nao_incorporadas(alt: list[dict], bloco: str, desde_ano: int) -> list[dict]:
-    """Normas que, para o Senado, mudaram o texto do artigo e que o Planalto não cita nele, salvo se o mesmo
-    dispositivo já traz norma posterior: vigência futura ou compilação atrasada (CLT, art. 392, e a Lei 15.371/2026, em 28/12/2026)."""
-    def citada(a: dict) -> bool:
-        m = re.search(r"nº ([\d.]+)", a["norma"] or "")
-        return bool(m) and re.search(rf"(?<![\d.]){m[1].replace('.', '[.]?')}(?![\d])", bloco) is not None
-    def alvos(a: dict) -> list[str]:
-        return [d.rpartition(" (")[0].strip() for d in a["dispositivos"]]
-    citadas = [(_data(a["data"]), alvos(a)) for a in alt if citada(a)]
+def _normas_citadas(texto: str) -> list[tuple[str, str, int | None]]:
+    """(espécie, número sem pontos, ano) de cada norma citada em nota de alteração: "(Redação dada pela Lei nº ...)".
+    "Vide", regulamentação, valor em dinheiro e citação no corpo do artigo não provam que a mudança está no texto."""
+    saida = []
+    for nota in _NOTA.finditer(texto):
+        for m in _CITA_NORMA.finditer(nota[1] or nota[2]):
+            anos = re.findall(r"(?<!\d)(\d{4})(?!\d)", m[3].partition(" pel")[0])
+            saida.append((_especie(m[1]), re.sub(r"\D", "", m[2]), int(anos[0]) if anos else None))
+    return saida
 
-    def superada(a: dict) -> bool:
-        depois = [x for quando, xs in citadas if quando > _data(a["data"]) for x in xs]
-        return all(any(x.startswith(y) or y.startswith(x) for y in depois) for x in alvos(a))
-    return [a for a in alt if _data(a["data"])[0] >= desde_ano and not citada(a)
-            and re.match(r"(?:Lei|Decreto|Medida|Emenda)", a["norma"] or "")
-            and any(_MUDA_TEXTO.search(d) for d in a["dispositivos"])
-            and not superada(a)]
+
+def _especie(s: str) -> str:
+    return re.sub(r"[\s-]+", "", s.lower()).replace("ó", "o")
+
+
+def _romano(s: str) -> int:
+    v = [{"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}[c] for c in s]
+    return sum(-a if a < b else a for a, b in zip(v, v[1:] + [0]))
+
+
+def _caminho_do_senado(dispositivo: str) -> tuple[str, ...]:
+    """"Art. 3, § 4, Inciso 5, Alínea a (Alteração)" vira ("§4", "i5", "aa"); "Art. 3" é (), o artigo inteiro."""
+    c = []
+    for x in dispositivo.rpartition(" (")[0].lower().replace("º", "").split(",")[1:]:
+        x = x.strip()
+        if m := re.fullmatch(r"(?:(§)|(inciso)|(al[íi]nea)|(item))\s*([\w-]+)", x):
+            c.append(("§" if m[1] else "i" if m[2] else "a" if m[3] else "t") + m[5])
+        elif x.startswith("parágrafo"):
+            c.append("§único")
+        elif x == "caput":
+            c.append("caput")
+    return tuple(c if not c or c[0] == "caput" or c[0][0] == "§" else ["caput", *c])
+
+
+_PREFIXOS = (("§", re.compile(r"§\s*(\d+)\s*[º°o]?\s*(-\s?[A-Z]\b)?|(Par[áa]grafo\s+[úu]nico)")),
+             ("i", re.compile(r"([IVXLCDM]+)(-[A-Z])?\s*[-–.)]")), ("a", re.compile(r"([a-z]{1,2})(-[A-Z])?\s*\)")),
+             ("t", re.compile(r"(\d+)\s*[.)-]")))
+
+
+def _dispositivos_do_bloco(bloco: str) -> list[tuple[tuple[str, ...], str]]:
+    """[(caminho como o de _caminho_do_senado, linha)]: a que parágrafo, inciso e alínea pertence cada linha do artigo."""
+    saida, atual = [], ("caput",)
+    for linha in bloco.split("\n"):
+        nua = _sem_marcas(linha)
+        if lido := _ler_rotulo(nua, 0):
+            nua, atual = nua[lido[2]:].lstrip(" .-–"), ("caput",)
+        for tipo, padrao in _PREFIXOS:
+            m = padrao.match(nua)
+            if not m:
+                continue
+            if tipo == "§":
+                atual = ("§único" if m[3] else "§" + m[1] + (m[2] or "").replace(" ", "").lower(),)
+            else:
+                valor = str(_romano(m[1])) if tipo == "i" else m[1]
+                atual = (*(x for x in atual if x[0] in "c§" or (tipo != "i" and x[0] == "i") or (tipo == "t" and x[0] == "a")),
+                         tipo + valor + (m[2] or "").lower() if tipo != "t" else tipo + valor)
+            break
+        saida.append((atual, linha))
+    return saida
+
+
+def nao_incorporadas(alt: list[dict], bloco: str, desde_ano: int) -> list[dict]:
+    """Normas que, para o Senado, mudaram o texto do artigo e que o Planalto não mostra no dispositivo mudado: vigência
+    futura ou compilação atrasada (CLT, art. 392, e a Lei 15.371/2026, em 28/12/2026). Cada uma traz só os dispositivos
+    sem a nota e "so_riscada", se a única nota está em redação riscada. Não se aponta a mudança do dispositivo que já
+    traz outra, posterior, do mesmo dispositivo ou do artigo inteiro. `alt` deve vir com todos os dispositivos."""
+    vigentes: list[tuple[tuple[str, ...], tuple]] = []
+    riscadas: list[tuple[tuple[str, ...], tuple]] = []
+    com_texto: list[tuple[str, ...]] = []                               # dispositivos com texto não riscado, além das notas
+    for caminho, linha in _dispositivos_do_bloco(bloco):
+        if re.search(r"[a-zà-ÿ]{4}", re.sub(r"\([^()]*\)|Vigência|Parágrafo único", "", _so_vigente(linha))):
+            com_texto.append(caminho)
+        ativo = _normas_citadas(_so_vigente(linha))
+        vigentes += [(caminho, n) for n in ativo]
+        riscadas += [(caminho, n) for n in _normas_citadas(_sem_marcas(linha)) if n not in ativo]
+
+    def consta(a: dict, caminho: tuple[str, ...], notas: list) -> bool:
+        m = _CITA_NORMA.match(a["norma"] or "")
+        if not m:
+            return False
+        esp, num, ano = _especie(m[1]), re.sub(r"\D", "", m[2]), _data(a["data"])[0]
+        return any((e, n) == (esp, num) and y in (None, ano) and (c[:len(caminho)] == caminho or caminho[:len(c)] == c)
+                   for c, (e, n, y) in notas)
+
+    def ja_saiu(d: str, caminho: tuple[str, ...]) -> bool:
+        """O dispositivo revogado, suprimido ou renumerado já não está lá, ou está riscado: o texto mostra a mudança."""
+        return re.search(r"\((?:Revogação|Supressão|Renumeração)\)$", d) is not None and not any(
+            c[:len(caminho)] == caminho for c in com_texto)
+
+    mudam = [(a, d, _caminho_do_senado(d)) for a in alt for d in a["dispositivos"] if _MUDA_TEXTO.search(d)]
+    mostradas = [(_data(a["data"]), c) for a, _, c in mudam if consta(a, c, vigentes)]
+    saida = []
+    for a in alt:
+        if _data(a["data"])[0] < desde_ano or not re.match(r"(?:Lei|Decreto|Medida|Emenda)", a["norma"] or ""):
+            continue
+        faltam = [(d, c) for x, d, c in mudam if x is a and not consta(a, c, vigentes) and not ja_saiu(d, c)
+                  and not any(quando > _data(a["data"]) and outro in (c, ()) for quando, outro in mostradas)]
+        if faltam:
+            saida.append({**a, "dispositivos": [d for d, _ in faltam], "so_riscada": all(consta(a, c, riscadas) for _, c in faltam)})
+    return saida
+
+
+_NOTA_VIGENCIA = re.compile(r"(?im)\(\s*(?:vide\s+)?(?:vig[êe]ncia|produ[çc][ãa]o\s+de\s+efeitos?)\b[^()\n]*\)"
+                            r"|(?:^|[).;:\]])\s*(?:vig[êe]ncia(?:\s+encerrada)?|produ[çc][ãa]o\s+de\s+efeitos?)\s*(?=$|[(\[.])")
+
+
+def nota_de_vigencia(bloco: str) -> bool:
+    """Se há, fora do texto riscado, a nota editorial "(Vigência)" ou "Produção de efeitos", em qualquer caixa. A palavra
+    no corpo do artigo ("prorroga-se a vigência do contrato") não conta."""
+    return _NOTA_VIGENCIA.search(_so_vigente(bloco)) is not None
 
 
 def revogacao_da_norma(alt: list[dict]) -> str | None:
@@ -389,7 +492,7 @@ async def texto_planalto(tipo: str, numero: str, ano: str) -> tuple[str, str]:
                         outra_norma.append(f"{url} (cabeçalho: nº {lido[0]}, de {lido[1]})")
                         continue
                     txt.write_text(texto, encoding="utf-8")
-                    meta.write_text(json.dumps({"url": url}))
+                    meta.write_text(json.dumps({"url": url, "baixado_em": time.strftime("%Y-%m-%d")}))
                     return url, texto
             return None
 
@@ -416,10 +519,17 @@ async def texto_planalto(tipo: str, numero: str, ano: str) -> tuple[str, str]:
     raise ErroLegislacao(f"Não achei o texto de {tipo} {numero}/{ano} no Planalto pelos padrões conhecidos.")
 
 
-def data_da_consulta(tipo: str, numero: str, ano: str) -> str | None:
-    """Dia em que o texto guardado foi baixado do Planalto (AAAA-MM-DD): pode ter até três dias."""
-    txt = _caminho_cache(f"{tipo}:{numero}:{ano}", ".txt")
-    return time.strftime("%Y-%m-%d", time.localtime(txt.stat().st_mtime)) if txt.exists() else None
+def data_da_consulta(tipo: str, numero: str, ano: str, texto: str | None = None) -> str | None:
+    """Dia em que o texto foi baixado do Planalto (AAAA-MM-DD): pode ter até três dias. Com `texto`, só responde se o
+    guardado for esse mesmo: outro processo do conector pode ter trocado o arquivo entre a leitura e esta pergunta."""
+    chave = f"{tipo}:{numero}:{ano}"
+    txt, meta = _caminho_cache(chave, ".txt"), _caminho_cache(chave, ".json")
+    try:
+        if texto is not None and txt.read_text(encoding="utf-8") != texto:
+            return None
+        return json.loads(meta.read_text()).get("baixado_em") or time.strftime("%Y-%m-%d", time.localtime(txt.stat().st_mtime))
+    except (OSError, ValueError):
+        return None
 
 
 def _decodificar(b: bytes) -> str:
@@ -1049,15 +1159,37 @@ def artigo_so_transcrito(texto: str, artigo: str) -> str | None:
     return None
 
 
-_SITUACAO = re.compile(r"(?i)(?:^|[(\s])((?:revogad[oa]|convertid[oa])\s+(?:pel[oa]|n[oa])\s+[^()\n]{5,90})")
+_ATO = (r"(?:Lei(?:\s+Complementar)?|Decreto(?:-\s?lei)?|Medida\s+Provis[óo]ria|Emenda\s+Constitucional|Ato\s+\w+|Constitui[çc][ãa]o|"
+        r"Resolu[çc][ãa]o)(?:\s+n\s?[º°o.]*\s*\d[\d.]*(?:-\d+)?)?(?:\s*,?\s*de\s+(?:\d{1,2}\s?[º°o]?(?:\s+de\s+\w+\s+de\s+|[./]\d{1,2}[./]))?\d{4})?")
+_SITUACAO = re.compile(rf"(?i)\b((?:revogad[oa]|convertid[oa])\s+(?:pel[oa]|n[oa])\s+(?:{_ATO}|[^()\n]{{5,90}}))")
+# o que pode vir antes da nota na mesma linha: outra nota, o título da norma, os enlaces do alto da página
+_ANTES_DA_NOTA = re.compile(r"(?i)(?:^|[)\]]|\b(?:LEI|DECRETO|MEDIDA)\b[^a-zà-ÿ]*\d{4}\.?|texto\s+(?:compilado|atualizado|para\s+impress[ãa]o)|"
+                            r"vig[êe]ncia|produ[çc][ãa]o\s+de\s+efeitos?|mensagem\s+de\s+veto)\s*\(?\s*$")
+
+
+def _mencoes_no_topo(texto: str) -> list[tuple[str, bool]]:
+    """(menção a revogação ou conversão antes do art. 1º, se é nota sobre a norma inteira)."""
+    m = next((a["pos"] for a in _abertura_de_artigos(texto[:20000])), None)
+    topo = _so_vigente(texto[:min(5000 if m is None else m, 5000)])
+    saida = []
+    for paragrafo in re.split(r"\n\s*\n", topo):
+        for quebra in (paragrafo.split("\n"), [re.sub(r"\s+", " ", paragrafo)]):        # a nota pode estar partida por <br>
+            achados = [(x.group(1).strip(" .;,"), bool(x.group(1)[0].isupper() and _ANTES_DA_NOTA.search(linha[:x.start()])))
+                       for linha in quebra for x in _SITUACAO.finditer(linha)]
+            if any(re.search(r"\d{4}$", a) for a, _ in achados):
+                break
+        saida += achados
+    return saida
 
 
 def situacao_no_topo(texto: str) -> str | None:
     """O aviso do Planalto antes do art. 1º sobre a norma inteira: "Revogado pela Lei nº 14.133, de 2021"."""
-    m = next((a["pos"] for a in _abertura_de_artigos(texto[:20000])), None)
-    topo = re.sub(r"\[\[.*?\]\]", " ", texto[:min(5000 if m is None else m, 5000)])
-    achado = _SITUACAO.search(topo)
-    return achado.group(1).strip() if achado else None
+    return next((a for a, inteira in _mencoes_no_topo(texto) if inteira), None)
+
+
+def mencao_de_revogacao_no_topo(texto: str) -> str | None:
+    """Revogação citada no alto da página sem ser nota sobre a norma: "Restabelece o art. 8º, revogado pela Lei nº ..."."""
+    return next((a for a, inteira in _mencoes_no_topo(texto) if not inteira), None)
 
 
 # ---------------- Partes do texto (ato de aprovação e corpo anexo) ----------------

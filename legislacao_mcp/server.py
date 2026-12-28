@@ -61,6 +61,7 @@ server = MCPServer(
 )
 
 TAREFAS = Gestor()
+LIMITE_ULTIMO_ARTIGO = 15000
 LIMITE_TEXTO = 90000        # caracteres; a resposta inteira tem teto de 120.000
 SO_LEITURA = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True,
                              open_world_hint=True)
@@ -69,6 +70,18 @@ Tipo = Literal["lei", "lc", "decreto-lei", "decreto", "constituicao", "ec", "mp"
 
 def _ok(d: Any) -> str:
     return json.dumps(d, ensure_ascii=False, indent=2)
+
+
+def _abreviar(bloco: str, ultimo: bool) -> str:
+    """O corte é só do que se mostra: os avisos se calculam antes, sobre o artigo inteiro. Marca aberta é fechada."""
+    limite = LIMITE_ULTIMO_ARTIGO if ultimo else LIMITE_TEXTO
+    if len(bloco) <= limite:
+        return bloco
+    corte = bloco[:limite]
+    if corte.rfind("[[") > corte.rfind("]]"):
+        corte = corte.rstrip("]") + "]]"
+    causa = "é o último do texto, e o que segue pode incluir tabela ou anexo; " if ultimo else ""
+    return corte + f"\n[... cortado: o trecho tem {len(bloco)} caracteres; {causa}veja o resto na fonte]"
 
 
 def _sem_acento(s: str) -> str:
@@ -130,22 +143,25 @@ async def legislacao_artigo(
         numero_artigo = F.numero_do_artigo(artigo)
         t, n, a = _resolver(norma, tipo, numero, ano)
         url, texto = await F.texto_planalto(t, n, a)
+        consultado = F.data_da_consulta(t, n, a, texto)         # antes de esperar o Senado: é a data deste texto
         achado = F.localizar_artigo(texto, numero_artigo, parte)
         bloco = achado["texto"] if achado else None
-        alt, revogada = None, None
+        alt, todas, revogada = None, [], None
         if com_alteracoes and t == "constituicao":
             alt = ("não consultado: o Senado não é consultado para a Constituição; as emendas estão nas notas entre "
                    "parênteses do texto")
         elif com_alteracoes:
             try:
                 det = await F.ficha(t, n, a)
-                alt = F.alteracoes(det, numero_artigo)
+                alt, todas = F.alteracoes(det, numero_artigo), F.alteracoes(det, numero_artigo, maximo=None)
                 revogada = F.revogacao_da_norma(F.alteracoes(det))
             except F.ErroLegislacao as e:
-                alt = f"não consultado: {e}"
+                alt = f"não consultado: {e} Assim, também não se conferiu no Senado se a norma inteira foi revogada."
+        else:
+            alt = ("não consultado, a pedido (com_alteracoes=false): também não se conferiu no Senado se a norma inteira foi "
+                   "revogada")
     except F.ErroLegislacao as e:
         return f"Erro: {e}"
-    consultado = F.data_da_consulta(t, n, a)
     situacao = F.situacao_no_topo(texto)
     if bloco is None:
         transcrito = F.artigo_so_transcrito(texto, numero_artigo)
@@ -158,23 +174,35 @@ async def legislacao_artigo(
                         "partes_do_texto": [p["rotulo"] for p in F.partes(texto)]})
         return _ok({"erro": f"Não localizei o art. {artigo} no texto do Planalto.", "url": url,
                     "dica": "Confira o número; artigos acrescidos usam letra (ex.: 1.052-A)."})
-    if len(bloco) > LIMITE_TEXTO:
-        bloco = bloco[:LIMITE_TEXTO] + f"\n[... cortado: o artigo tem {len(bloco)} caracteres; veja o resto na fonte]"
-    r = {"norma": f"{t} {n}/{a}".strip(), "artigo": artigo, "fonte": url, "consultado_em": consultado, "texto": bloco}
+    r = {"norma": f"{t} {n}/{a}".strip(), "artigo": artigo, "fonte": url, "consultado_em": consultado,
+         "texto": _abreviar(bloco, texto.rstrip().endswith(bloco))}
     if situacao or revogada:
         r["aviso_norma"] = ("Atenção, norma inteira: " + "; ".join(
             x for x in (situacao and f"o Planalto diz '{situacao}'", revogada and f"o Senado registra revogação por {revogada}")
             if x) + ". Não cite como direito vigente sem conferir.")
-    if isinstance(alt, list) and (fora := F.nao_incorporadas(alt, bloco, time.localtime().tm_year - 2)):
-        r["aviso_alteracao_nao_incorporada"] = (
-            "O Senado registra mudança neste artigo que o texto do Planalto ainda não mostra: "
-            + "; ".join(f"{x['norma']} ({', '.join(x['dispositivos'][:6])})" for x in fora)
-            + ". Pode ser vigência futura ou compilação atrasada: leia a norma nova antes de citar.")
-    if re.search(r"\bVigência\b|Produção de efeito", re.sub(r"\[\[.*?\]\]", "", bloco)):
+    elif mencao := F.mencao_de_revogacao_no_topo(texto):
+        r["aviso_mencao_no_topo"] = (f"O alto da página traz '{mencao}', que parece tratar de um dispositivo, e não da norma "
+                                     "inteira. Confira na fonte.")
+    if F.OCULTO in bloco or texto.startswith(F.AVISO_ESTILO):
+        r["aviso_marcacao"] = ("Não foi possível determinar a marcação de parte desta página (trecho oculto ou risco por regra de "
+                               "estilo que o conector não interpreta). Confira na fonte, na tela, o que está riscado antes de citar.")
+    if fora := F.nao_incorporadas(todas, bloco, time.localtime().tm_year - 2):
+        def lista(xs):
+            return "; ".join(f"{x['norma']} ({', '.join(x['dispositivos'][:6])}"
+                             + (f" e mais {len(x['dispositivos']) - 6}" if len(x["dispositivos"]) > 6 else "") + ")" for x in xs)
+        ausentes, so_riscadas = [x for x in fora if not x["so_riscada"]], [x for x in fora if x["so_riscada"]]
+        r["aviso_alteracao_nao_incorporada"] = " ".join(filter(None, (
+            ausentes and ("O Senado registra mudança neste artigo que o texto do Planalto ainda não mostra: " + lista(ausentes)
+                          + ". Pode ser vigência futura ou compilação atrasada: leia a norma nova antes de citar."),
+            so_riscadas and ("O Senado registra mudança cuja nota, no Planalto, só aparece em redação riscada: " + lista(so_riscadas)
+                             + ". Pode ter sido substituída ou perdido a eficácia: confira na fonte."))))
+    if F.nota_de_vigencia(bloco):
         r["aviso_vigencia"] = ("Há nota de vigência ou de produção de efeitos no artigo: o Planalto risca a redação antiga "
                                "assim que a nova é publicada, ainda que esta só valha depois. Confira a data de início.")
     # campos novos só quando há o que dizer: as respostas das normas comuns ficam como eram
-    for k in ("parte", "aviso_parte", "mesmo_numero_em_outra_parte", "partes_do_texto"):
+    if F.anexo_depois(texto, bloco):
+        r["aviso_anexo"] = "Depois deste artigo, o último, a norma traz anexo, que não faz parte dele e não foi reproduzido: veja a fonte."
+    for k in ("aviso_recorte", "parte", "aviso_parte", "mesmo_numero_em_outra_parte", "partes_do_texto"):
         if k in achado:
             r[k] = achado[k]
     if "mesmo_numero_em_outra_parte" in achado:
