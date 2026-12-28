@@ -190,7 +190,7 @@ _CITA_NORMA = re.compile(rf"(?i)\b({_ESPECIES})\s+n\s?[º°o.]*\s*(\d[\d.]*(?:-\
 _VERBO_DE_ALTERACAO = (r"Reda[çc][ãa]o\s+dada|Nova\s+reda[çc][ãa]o|Inclu[íi]d|Acrescid|Acrescentad|Revogad|Renumerad|Alterad|Suprimid|"
                        r"Transformad|Restabelecid|Substitu[íi]d")
 # A nota só com o nome da norma, "(Lei nº 9.639, de 1998)", vale se for exata e fechar a linha: "(Lei nº 9, de 2026, art. 4º)" cita
-_NOTA = re.compile(rf"(?im)\(\s*((?:{_VERBO_DE_ALTERACAO})[^()\n]*)|\(\s*((?:{_ESPECIES})\s+n\s?[º°o.]*\s*[\d.]+(?:-\d+)?,?\s*de\s+[\d./]+)\s*\)\W*$"
+_NOTA = re.compile(rf"(?im)\(\s*((?:{_VERBO_DE_ALTERACAO})[^()\n]*)|\(\s*((?:{_ESPECIES})\s+n\s?[º°o.]*\s*\d[\d.]*(?:-\d+)?,?\s*de\s+[\d./]+)\s*\)\W*$"
                    rf"|\b((?:{_VERBO_DE_ALTERACAO})[^()\n]{{0,160}})")
 
 
@@ -400,14 +400,17 @@ _CLAUSULA_DE_VIGENCIA = re.compile(r"(?i)\b(?:est[ae]|[oa]\s+presente)\s+(?:lei|
                                    r"\b(?:entr(?:a|ar[áa]|am)\s+em\s+vigor|vigorar[áa]|produ(?:z|zir[áa])\s+(?:seus\s+)?efeitos?)")
 
 
-def vigencia_por_vir(texto: str) -> dict | None:
+def vigencia_por_vir(texto: str, ano: str | None = None) -> dict | None:
     """{"onde", "trecho"} quando a nota do alto da página ou a cláusula de vigência da própria norma ("Esta Lei entra em
     vigor...") traz data que ainda não chegou ou prazo que pode estar correndo: MP 1.399/2026, art. 19, e LC 214/2025,
-    art. 544. O alcance por dispositivo não se interpreta: quem lê confere."""
+    art. 544. O alcance por dispositivo não se interpreta: quem lê confere. Sem data legível no título, o prazo se conta
+    do último dia de `ano`, o do pedido: na dúvida, avisa."""
     abre = [a for a in _abertura_de_artigos(texto) if not a["citado"]]
     topo = _so_vigente(texto[:min(5000, abre[0]["pos"] if abre else 5000)])
     data = re.search(r"(?im)^\s*[A-ZÀ-Ý][^\n]{0,80}?\bn[^\n]{0,40}?,\s*de\s+([^\n]{8,40})", topo)
     assinada = next(iter(_datas(data[1])), None) if data else None
+    if assinada is None and re.fullmatch(r"\d{4}", ano or "") and int(ano or 0):
+        assinada = min(datetime.date(int(ano or 0), 12, 31), hoje())
     for linha in topo.split("\n"):
         if re.match(rf"(?i)\W*{_VIGENCIA}", linha) and nota_de_vigencia(linha) and traz_data_futura(linha):
             return {"onde": "nota do alto da página", "trecho": linha.strip()[:300]}

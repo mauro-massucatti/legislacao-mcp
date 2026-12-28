@@ -256,6 +256,11 @@ async def test_prazo_ja_corrido_e_clausula_transcrita_nao_avisam(monkeypatch):
     assert "aviso_vigencia_da_norma" not in await resposta(monkeypatch, h, "2")
 
 
+def test_prazo_sem_data_legivel_no_titulo_conta_do_ano_pedido():
+    t = "Título sem data\nArt. 1º A.\nArt. 2º Esta Lei entra em vigor após decorridos 180 dias de sua publicação."
+    assert F.vigencia_por_vir(t, "2026") and not F.vigencia_por_vir(t, "2002")
+
+
 async def test_nota_de_revogacao_em_minuscula_sozinha_no_alto(monkeypatch):
     r = await resposta(monkeypatch, "<p>revogada pela Lei nº 9, de 2026</p><p>Art. 1º Prazo.</p>", "1")
     assert "norma inteira" in r["aviso_norma"]
@@ -331,6 +336,9 @@ def test_pedido_claro(pedido, saida):
     lambda: L("<style>p{color:black}</style>" * 5000 + "<p>Art. 1º R.</p>"),
     lambda: L("<p><b><s>x" + "<p>y" * 20000),
     lambda: F.vigencia_por_vir("Art. 1º Esta Lei " + "entra em " * 40000 + "\nArt. 2º Vigência em " + "a " * 40000),
+    lambda: F._normas_citadas("(Lei n" + "." * 20000),
+    lambda: F.nota_de_vigencia("\n" * 20000 + "Vigência"),
+    lambda: F.vigencia_por_vir("Art. 1º Esta Lei entra em vigor " + "30 (" * 20000, "2026"),
     lambda: F.nao_incorporadas(F.alteracoes({"vides": {"vide": [vide(("Art. 1, § 1", "Alteração"))]}}),
                                "Art. 1º " + "A. § 1º B (Lei nº 9 " * 5000, 2024)])
 def test_pagina_grande_nao_trava(leitura):

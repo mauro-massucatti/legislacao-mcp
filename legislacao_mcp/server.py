@@ -205,7 +205,7 @@ async def legislacao_artigo(
     if F.nota_de_vigencia(bloco):
         r["aviso_vigencia"] = ("Há nota de vigência ou de produção de efeitos no artigo: o Planalto risca a redação antiga "
                                "assim que a nova é publicada, ainda que esta só valha depois. Confira a data de início.")
-    if por_vir := F.vigencia_por_vir(texto):
+    if por_vir := F.vigencia_por_vir(texto, a):
         r["aviso_vigencia_da_norma"] = (f"A vigência da própria norma ({por_vir['onde']}) traz data ou prazo que ainda pode não ter "
                                         f"chegado: '{por_vir['trecho']}'. Confira se alcança este artigo antes de citá-lo como em vigor.")
     # campos novos só quando há o que dizer: as respostas das normas comuns ficam como eram
