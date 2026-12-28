@@ -22,6 +22,7 @@ import time
 import weakref
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import NamedTuple
 
 import httpx
 
@@ -31,10 +32,10 @@ SENADO = "https://legis.senado.leg.br/dadosabertos"
 PLANALTO = "https://www.planalto.gov.br/ccivil_03"
 CACHE = Path(os.environ.get("LEGISLACAO_CACHE", "~/Library/Caches/legislacao-mcp")).expanduser()
 VALIDADE_TEXTO_S = 3 * 24 * 3600
-VERSAO_CACHE = "v2"     # o que se guarda é o texto já limpo: mudou a limpeza, muda a versão (28/12/2026)
+VERSAO_CACHE = "v3"     # o que se guarda é o texto já limpo: mudou a limpeza, muda a versão (28/12/2026)
 # O Planalto deixa pendurada a conexão de quem se apresenta como "curl/..." ou "python-httpx/..." (conferido em
-# 10/12/2026: sem resposta em 20 s); com este cabeçalho, que identifica a ferramenta, responde 200 em 1,4 s.
-UA = "Mozilla/5.0 (Macintosh) legislacao-mcp/0.1 (Massucatti e Advogados)"
+# 10/12/2026: sem resposta em 20 s); com este cabeçalho, que identifica só a ferramenta, responde 200 em 1,4 s.
+UA = "Mozilla/5.0 (Macintosh) legislacao-mcp/0.1"
 CABECALHOS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
               "Accept-Language": "pt-BR,pt;q=0.9"}
 TIMEOUT = 40
@@ -439,65 +440,219 @@ _FORMATACAO = {"a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small",
 _BLOCOS = {"address", "blockquote", "center", "dd", "div", "dl", "dt", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li",
            "ol", "p", "pre", "table", "tbody", "tfoot", "thead", "tr", "ul"}
 _CELULAS = {"td", "th", "caption"}
+_GRUPOS_TABELA = {"tbody", "thead", "tfoot"}
 _VAZIOS = {"area", "base", "basefont", "br", "col", "hr", "img", "input", "link", "meta", "param", "wbr"}
-_CORPO_RISCADO = re.compile(r"text-decoration(?:-line)?\s*:[^;]*line-through", re.I)
+_DE_CABECA = {"base", "basefont", "link", "meta", "noscript", "script", "style", "template", "title"}
+# Abertura que fecha sozinha a anterior (</td>, </tr>, </li> são opcionais): o que fecha e onde a procura para.
+_FECHA_ANTES = {**{t: (_CELULAS, {"table"}) for t in _CELULAS},
+                "tr": (_CELULAS | {"tr"}, {"table"}),
+                **{t: (_CELULAS | _GRUPOS_TABELA | {"tr"}, {"table"}) for t in _GRUPOS_TABELA},
+                "li": ({"li"}, {"ul", "ol", "table"} | _CELULAS),
+                "dd": ({"dd", "dt"}, {"dl", "table"} | _CELULAS), "dt": ({"dd", "dt"}, {"dl", "table"} | _CELULAS)}
 MARCA = "[[texto anterior ou revogado: "
+OCULTO = "[trecho oculto na página do Planalto, que o navegador não mostra: omitido]"
+AVISO_ESTILO = ("[A página usa uma regra de estilo que risca texto e que o conector não soube aplicar: pode haver redação "
+                "anterior sem marca]")
+
+
+def _declaracoes(css: str) -> list[tuple[str, str, bool]]:
+    """(propriedade, valor, é !important) das declarações que mudam o risco ou escondem o texto, na ordem."""
+    saida = []
+    for d in css.lower().split(";"):
+        prop, _, valor = d.partition(":")
+        prop = {"text-decoration-line": "text-decoration"}.get(prop.strip(), prop.strip())
+        if prop in ("text-decoration", "display", "visibility") and valor.strip():
+            saida.append((prop, valor.replace("!important", " ").strip(), "!important" in valor))
+    return saida
+
+
+class _Folhas(HTMLParser):
+    """Só o conteúdo de <style> que vale na tela (o que está em comentário condicional do Word não vale)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.css, self.dentro = "", False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "style":
+            self.dentro = bool(re.search(r"all|screen|^$", (dict(attrs).get("media") or "").lower()))
+
+    def handle_endtag(self, tag):
+        if tag == "style":
+            self.dentro = False
+
+    def handle_data(self, dados):
+        if self.dentro:
+            self.css += dados + "\n"
+
+
+_SELETOR = re.compile(r"(\*|[a-z][\w-]*)?((?:[.#][\w-]+)*)")
+
+
+def _regras_de_estilo(css: str) -> tuple[list[tuple], bool]:
+    """([(partes do seletor, especificidade, declarações)], se ficou regra de risco sem interpretar)."""
+    css = re.sub(r"(?s)/\*.*?\*/", "", css.lower()).replace("<!--", "").replace("-->", "")
+    regras, incerto, i = [], False, 0
+    while (abre := css.find("{", i)) >= 0:
+        prelude, nivel, j = css[i:abre].rpartition(";")[2].strip(), 1, abre + 1
+        while j < len(css) and nivel:
+            nivel += {"{": 1, "}": -1}.get(css[j], 0)
+            j += 1
+        corpo, i = css[abre + 1:j - 1], j
+        if prelude.startswith("@"):
+            if re.match(r"@media\s+(?:only\s+)?(?:screen|all)\s*$", prelude):
+                dentro, duvida = _regras_de_estilo(corpo)
+                regras, incerto = regras + dentro, incerto or duvida
+            elif "line-through" in corpo and not re.match(r"@media\s+(?:only\s+)?print\b", prelude):
+                incerto = True
+            continue
+        decl = _declaracoes(corpo)
+        if not decl:
+            continue
+        for seletor in prelude.split(","):
+            partes, espec, filho = [], [0, 0, 0], False
+            for pedaco in seletor.replace(">", " > ").split():
+                if pedaco == ">":
+                    filho = True
+                    continue
+                m = _SELETOR.fullmatch(pedaco)
+                if not m:
+                    partes = []
+                    # :hover e afins só valem com o mouse em cima; o resto que risque fica como dúvida declarada
+                    if any("line-through" in v for _, v, _ in decl) and not re.search(r":(?:hover|active|focus)", seletor):
+                        incerto = True
+                    break
+                tag = None if m[1] in (None, "*") else m[1]
+                ids, classes = set(re.findall(r"#([\w-]+)", m[2])), set(re.findall(r"\.([\w-]+)", m[2]))
+                partes.append((tag, ids, classes, filho))
+                espec = [espec[0] + len(ids), espec[1] + len(classes), espec[2] + (tag is not None)]
+                filho = False
+            if partes:
+                regras.append((partes, tuple(espec), decl))
+    return regras, incerto
+
+
+class _Elemento(NamedTuple):
+    tag: str
+    risca: bool = False         # o próprio elemento risca (o risco alcança tudo o que está dentro)
+    some: bool = False          # display:none, que nada dentro desfaz
+    invisivel: bool = False     # visibility:hidden, que se herda e pode ser desfeito dentro
+    ident: str = ""
+    classes: frozenset = frozenset()
 
 
 class _Leitor(HTMLParser):
     """Lê a página como o navegador a mostra: (trecho, riscado) em ordem. O Planalto risca de dois modos, com
     <strike>, <s> ou <del> e com style="text-decoration:line-through"; este é o da LC 123/2006 e da LC 214/2025, e
-    até 28/12/2026 passava sem marca, de modo que a redação antiga saía como vigente."""
+    até 28/12/2026 passava sem marca, de modo que a redação antiga saía como vigente. Regra em folha de estilo da
+    própria página também conta; vale a declaração que venceria no navegador."""
 
-    def __init__(self) -> None:
+    def __init__(self, regras: list[tuple] = ()) -> None:
         super().__init__(convert_charrefs=True)
-        self.pilha: list[tuple[str, bool]] = []
-        self.riscos = 0
+        self.regras = regras
+        self.pilha: list[_Elemento] = []
+        self.riscos = self.sumidos = 0
         self.saida: list[tuple[str, bool]] = []
         self.mudo: str | None = None
+        self.cabeca = False
 
-    def _abrir(self, tag: str, riscado: bool) -> None:
-        self.pilha.append((tag, riscado))
-        self.riscos += riscado
+    def _empilhar(self, e: _Elemento) -> None:
+        self.pilha.append(e)
+        self.riscos += e.risca
+        self.sumidos += e.some
 
     def _tirar(self, i: int) -> None:
-        self.riscos -= self.pilha.pop(i)[1]
+        e = self.pilha.pop(i)
+        self.riscos -= e.risca
+        self.sumidos -= e.some
+
+    def _oculto(self) -> bool:
+        return self.sumidos > 0 or bool(self.pilha and self.pilha[-1].invisivel)
+
+    def _quebra(self, sinal: str) -> None:
+        if not self._oculto():
+            self.saida.append((sinal, False))
 
     def _fechar_ate(self, i: int) -> None:
-        """Fecha tudo da posição i para cima; a formatação que ficou aberta continua valendo."""
-        reabrir = [e for e in self.pilha[i + 1:] if e[0] in _FORMATACAO]
+        """Fecha tudo da posição i para cima; a formatação que ficou aberta continua valendo, salvo a que foi aberta
+        dentro de célula de tabela, que morre com a célula."""
+        reabrir = []
+        for k in range(i, len(self.pilha)):
+            if self.pilha[k].tag in _CELULAS:
+                break
+            if k > i and self.pilha[k].tag in _FORMATACAO:
+                reabrir.append(self.pilha[k])
         while len(self.pilha) > i:
             self._tirar(-1)
-        for tag, riscado in reabrir:
-            self._abrir(tag, riscado)
+        for e in reabrir:
+            self._empilhar(e)
 
-    def _procurar(self, tag: str, barreira: set[str]) -> int | None:
+    def _procurar(self, tags: set[str], barreira: set[str]) -> int | None:
         for i in range(len(self.pilha) - 1, -1, -1):
-            if self.pilha[i][0] == tag:
+            if self.pilha[i].tag in tags:
                 return i
-            if self.pilha[i][0] in barreira:
+            if self.pilha[i].tag in barreira:
                 return None
         return None
 
+    def _casa(self, partes: list[tuple], e: _Elemento) -> bool:
+        def serve(p, x):
+            return (p[0] is None or p[0] == x.tag) and p[1] <= {x.ident} and p[2] <= x.classes
+        if not serve(partes[-1], e):
+            return False
+        i, direto = len(self.pilha) - 1, partes[-1][3]
+        for p in reversed(partes[:-1]):
+            while i >= 0 and not serve(p, self.pilha[i]):
+                if direto:
+                    return False
+                i -= 1
+            if i < 0:
+                return False
+            i, direto = i - 1, p[3]
+        return True
+
+    def _elemento(self, tag: str, attrs: dict[str, str]) -> _Elemento:
+        """O elemento com o estilo que vale: padrão da tag, folha da página, atributo style e, acima, !important."""
+        e = _Elemento(tag, ident=attrs.get("id", "").lower(), classes=frozenset(attrs.get("class", "").lower().split()))
+        vale = {"text-decoration": ((0,), "line-through" if tag in ("strike", "s", "del") else "none"),
+                "display": ((0,), "none" if "hidden" in attrs else "")}
+        propostas = [((3 if imp else 1, *espec), p, v) for partes, espec, decl in self.regras if self._casa(partes, e)
+                     for p, v, imp in decl]
+        propostas += [((4 if imp else 2,), p, v) for p, v, imp in _declaracoes(attrs.get("style", ""))]
+        for peso, p, v in propostas:
+            if p not in vale or peso >= vale[p][0]:
+                vale[p] = (peso, v)
+        pai = self.pilha[-1] if self.pilha else _Elemento("")
+        risco, visao = vale["text-decoration"][1], vale.get("visibility", ((0,), "inherit"))[1]
+        # "none line-through" (Lei 8.666/1993, art. 17) é inválido para o navegador, mas a intenção é riscar
+        return e._replace(risca="line-through" in risco or (risco == "inherit" and pai.risca),
+                          some=vale["display"][1] == "none",
+                          invisivel=pai.invisivel if visao in ("inherit", "unset") else visao in ("hidden", "collapse"))
+
     def handle_starttag(self, tag, attrs):
         if self.mudo:
-            if tag == "body":
-                self.mudo = None
-            else:
+            if tag != "body":
                 return
-        if tag in ("script", "style", "head", "title"):
+            self.mudo = None
+        if tag == "head":
+            self.cabeca = True
+            return
+        if tag not in _DE_CABECA:
+            self.cabeca = False                    # <body> e </head> são opcionais: o corpo começa no primeiro elemento dele
+        if tag in ("script", "style", "title"):
             self.mudo = tag
             return
-        if tag in _BLOCOS and (i := self._procurar("p", _CELULAS)) is not None:
+        if tag in _BLOCOS and (i := self._procurar({"p"}, _CELULAS)) is not None:
             self._fechar_ate(i)
+        if tag in _FECHA_ANTES:
+            while (i := self._procurar(*_FECHA_ANTES[tag])) is not None:
+                self._fechar_ate(i)
         if tag in _BLOCOS or tag == "br":
-            self.saida.append(("\n", False))
+            self._quebra("\n")
         elif tag in _CELULAS:
-            self.saida.append((" ", False))
-        if tag in _VAZIOS:
-            return
-        estilo = next((v for k, v in attrs if k == "style" and v), "")
-        self._abrir(tag, tag in ("strike", "s", "del") or bool(_CORPO_RISCADO.search(estilo)))
+            self._quebra(" ")
+        if tag not in _VAZIOS:
+            self._empilhar(self._elemento(tag, {k: v or "" for k, v in reversed(attrs)}))
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)          # em HTML, a barra de <span/> não fecha nada
@@ -507,25 +662,32 @@ class _Leitor(HTMLParser):
             if tag == self.mudo:
                 self.mudo = None
             return
-        if tag in _BLOCOS:
-            self.saida.append(("\n", False))
-            if (i := self._procurar(tag, _CELULAS if tag not in ("table", "tr", "tbody", "thead", "tfoot") else set())) is not None:
+        if tag == "head":
+            self.cabeca = False
+        elif tag in _BLOCOS:
+            self._quebra("\n")
+            barreira = set() if tag == "table" else {"table"} if tag in _GRUPOS_TABELA | {"tr"} else _CELULAS
+            if (i := self._procurar({tag}, barreira)) is not None:
                 self._fechar_ate(i)
         elif tag in _CELULAS:
-            self.saida.append((" ", False))
-            if (i := self._procurar(tag, {"table"})) is not None:       # formatação não atravessa célula
-                while len(self.pilha) > i:
-                    self._tirar(-1)
+            self._quebra(" ")
+            if (i := self._procurar({tag}, {"table"})) is not None:
+                self._fechar_ate(i)
         elif tag in _FORMATACAO:
-            if (i := self._procurar(tag, _CELULAS)) is not None:
+            if (i := self._procurar({tag}, _CELULAS)) is not None:
                 self._tirar(i)
-        elif (i := self._procurar(tag, _BLOCOS | _CELULAS)) is not None:
+        elif (i := self._procurar({tag}, _BLOCOS | _CELULAS)) is not None:
             self._fechar_ate(i)
 
     def handle_data(self, dados):
-        if self.mudo:
+        if self.mudo or (self.cabeca and not dados.strip()):
             return
-        if dados.strip() in ("o", "a") and any(t == "sup" for t, _ in self.pilha[-4:]):
+        self.cabeca = False
+        if self._oculto():
+            if re.search(r"\w", dados) and not (self.saida and self.saida[-1][0] == OCULTO):
+                self.saida.append((OCULTO, False))
+            return
+        if dados.strip() in ("o", "a") and any(e.tag == "sup" for e in self.pilha[-4:]):
             dados = {"o": "º", "a": "ª"}[dados.strip()]                  # n<sup>o</sup>, 1<sup>a</sup>
         self.saida.append((re.sub(r"\s+", " ", dados), self.riscos > 0))
 
@@ -533,7 +695,13 @@ class _Leitor(HTMLParser):
 def limpar_planalto(h: str) -> str:
     """O texto da página, um parágrafo por linha, com o trecho riscado entre [[ ]] em cada linha que o tenha.
     Marca de formatação não vira espaço: o Planalto parte palavra e número no meio (R$ 4.800.000,<span>00)."""
-    leitor = _Leitor()
+    regras, incerto = [], False
+    if re.search(r"(?is)<style\b.*?(?:line-through|none|hidden)", h):
+        folhas = _Folhas()
+        folhas.feed(h)
+        folhas.close()
+        regras, incerto = _regras_de_estilo(folhas.css)
+    leitor = _Leitor(regras)
     leitor.feed(h)
     leitor.close()
     linhas: list[list[tuple[str, bool]]] = [[]]
@@ -542,7 +710,8 @@ def limpar_planalto(h: str) -> str:
             linhas.append([])
         else:
             linhas[-1].append((trecho, riscado))
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(_montar_linha(linha) for linha in linhas)).strip()
+    texto = re.sub(r"\n{3,}", "\n\n", "\n".join(_montar_linha(linha) for linha in linhas)).strip()
+    return f"{AVISO_ESTILO}\n\n{texto}" if incerto else texto
 
 
 def _montar_linha(trechos: list[tuple[str, bool]]) -> str:
