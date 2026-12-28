@@ -11,6 +11,8 @@ Escrito contra o SDK `mcp` 2.x (`MCPServer`).
 from __future__ import annotations
 
 import json
+import re
+import time
 import unicodedata
 from typing import Annotated, Any, Literal
 
@@ -59,6 +61,7 @@ server = MCPServer(
 )
 
 TAREFAS = Gestor()
+LIMITE_TEXTO = 90000        # caracteres; a resposta inteira tem teto de 120.000
 SO_LEITURA = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True,
                              open_world_hint=True)
 Tipo = Literal["lei", "lc", "decreto-lei", "decreto", "constituicao", "ec", "mp"]
@@ -72,12 +75,24 @@ def _sem_acento(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", s.lower()) if not unicodedata.combining(c)).strip()
 
 
+# nome que serve a mais de uma lei não se adivinha; e a LC que as instruções aceitam sem ano
+AMBIGUOS = {
+    "lrf": "Lei 11.101/2005 (recuperação e falência) ou LC 101/2000 (responsabilidade fiscal)",
+    "lei do mercado de capitais": "Lei 6.385/1976 (a da CVM) ou Lei 4.728/1965",
+}
+SEM_ANO = {"lc 123": ("lc", "123", "2006"), "lei complementar 123": ("lc", "123", "2006")}
+
+
 def _resolver(norma: str | None, tipo: str | None, numero: str | None, ano: str | None) -> tuple[str, str, str]:
     if norma:
         chave = _sem_acento(norma).replace("nº", "").replace("n.", "")
+        chave = re.sub(r"\s+", " ", chave).strip()
+        if chave in AMBIGUOS:
+            raise F.ErroLegislacao(f"'{norma}' serve a mais de uma lei: {AMBIGUOS[chave]}. Diga qual, com número e ano.")
+        if chave in SEM_ANO:
+            return SEM_ANO[chave]
         if chave in F.APELIDOS:
             return F.APELIDOS[chave]
-        import re
         # "Lei 6.404/1976", e também a forma de citação "Lei nº 14.443, de 2022" ou "de 12 de janeiro de 1996"
         m = re.match(r"(lei complementar|lc|lcp|decreto-lei|decreto lei|del|decreto|dec|lei|emenda constitucional|ec|emc|"
                      r"medida provisoria|mp|mpv)\s*(?:n[ºo°]?\.?\s*)?([\d.]+(?:-\d{1,2}(?!\d))?)"
@@ -112,26 +127,52 @@ async def legislacao_artigo(
     """Redação de um artigo de lei federal pelo texto compilado do Planalto, com parágrafos, incisos e alíneas, e com o texto anterior ou revogado marcado entre [[ ]]; e, pelo Senado, as normas que alteraram aquele artigo. Use sempre que for citar ou interpretar um dispositivo: a redação vem da fonte oficial, não de memória. Na CLT o art. 2º é o da Consolidação, não o do Decreto-Lei 5.452/1943 que a aprovou; quando o mesmo número existe nas duas numerações, a resposta diz de qual parte veio e mostra a outra."""
     try:
         artigo = str(artigo)
+        numero_artigo = F.numero_do_artigo(artigo)
         t, n, a = _resolver(norma, tipo, numero, ano)
         url, texto = await F.texto_planalto(t, n, a)
-        achado = F.localizar_artigo(texto, artigo.replace(".", "") if artigo.replace(".", "").isdigit() else artigo,
-                                    parte)
+        achado = F.localizar_artigo(texto, numero_artigo, parte)
         bloco = achado["texto"] if achado else None
-        alt = None
-        if com_alteracoes and t != "constituicao":
+        alt, revogada = None, None
+        if com_alteracoes and t == "constituicao":
+            alt = ("não consultado: o Senado não é consultado para a Constituição; as emendas estão nas notas entre "
+                   "parênteses do texto")
+        elif com_alteracoes:
             try:
-                alt = F.alteracoes(await F.ficha(t, n, a), artigo.replace(".", ""))
+                det = await F.ficha(t, n, a)
+                alt = F.alteracoes(det, numero_artigo)
+                revogada = F.revogacao_da_norma(F.alteracoes(det))
             except F.ErroLegislacao as e:
                 alt = f"não consultado: {e}"
     except F.ErroLegislacao as e:
         return f"Erro: {e}"
+    consultado = F.data_da_consulta(t, n, a)
+    situacao = F.situacao_no_topo(texto)
     if bloco is None:
+        transcrito = F.artigo_so_transcrito(texto, numero_artigo)
+        if transcrito:
+            return _ok({"erro": f"A norma pedida não tem art. {artigo} próprio: o número só aparece como artigo de outra "
+                                "lei, que ela altera ou transcreve.", "url": url, "trecho_de_outra_lei": transcrito[:3000],
+                        "dica": "Peça o artigo na lei alterada, que traz a redação vigente."})
         if parte != "principal":
             return _ok({"erro": f"Não localizei o art. {artigo} na parte '{parte}' do texto do Planalto.", "url": url,
                         "partes_do_texto": [p["rotulo"] for p in F.partes(texto)]})
         return _ok({"erro": f"Não localizei o art. {artigo} no texto do Planalto.", "url": url,
                     "dica": "Confira o número; artigos acrescidos usam letra (ex.: 1.052-A)."})
-    r = {"norma": f"{t} {n}/{a}".strip(), "artigo": artigo, "fonte": url, "texto": bloco}
+    if len(bloco) > LIMITE_TEXTO:
+        bloco = bloco[:LIMITE_TEXTO] + f"\n[... cortado: o artigo tem {len(bloco)} caracteres; veja o resto na fonte]"
+    r = {"norma": f"{t} {n}/{a}".strip(), "artigo": artigo, "fonte": url, "consultado_em": consultado, "texto": bloco}
+    if situacao or revogada:
+        r["aviso_norma"] = ("Atenção, norma inteira: " + "; ".join(
+            x for x in (situacao and f"o Planalto diz '{situacao}'", revogada and f"o Senado registra revogação por {revogada}")
+            if x) + ". Não cite como direito vigente sem conferir.")
+    if isinstance(alt, list) and (fora := F.nao_incorporadas(alt, bloco, time.localtime().tm_year - 2)):
+        r["aviso_alteracao_nao_incorporada"] = (
+            "O Senado registra mudança neste artigo que o texto do Planalto ainda não mostra: "
+            + "; ".join(f"{x['norma']} ({', '.join(x['dispositivos'][:6])})" for x in fora)
+            + ". Pode ser vigência futura ou compilação atrasada: leia a norma nova antes de citar.")
+    if re.search(r"(?i)\bvigência\b|produção de efeito", re.sub(r"\[\[.*?\]\]", "", bloco)):
+        r["aviso_vigencia"] = ("Há nota de vigência ou de produção de efeitos no artigo: o Planalto risca a redação antiga "
+                               "assim que a nova é publicada, ainda que esta só valha depois. Confira a data de início.")
     # campos novos só quando há o que dizer: as respostas das normas comuns ficam como eram
     for k in ("parte", "aviso_parte", "mesmo_numero_em_outra_parte", "partes_do_texto"):
         if k in achado:
@@ -145,7 +186,7 @@ async def legislacao_artigo(
         r["aviso_cabecalho"] = ("Não consegui ler número e ano no título da página do Planalto; confira na fonte "
                                 "se é a norma pedida.")
     r["alteracoes_no_artigo_segundo_o_senado"] = alt
-    r["observacao"] = "Trechos entre [[ ]] são redação anterior ou revogada, riscada no Planalto."
+    r["observacao"] = "Trechos entre [[ ]] são redação anterior ou revogada, riscada no Planalto. Cite com a data de consultado_em."
     return _ok(r)
 
 
@@ -185,7 +226,7 @@ async def legislacao_alteracoes(
     """Histórico das normas posteriores que alteraram, revogaram, regulamentaram ou se correlacionam com uma norma federal (ou com um artigo dela), segundo o Senado, com os dispositivos atingidos. Use para saber desde quando vale uma redação ou se houve revogação."""
     try:
         t, n, a = _resolver(norma, tipo, numero, ano)
-        alt = F.alteracoes(await F.ficha(t, n, a), artigo)
+        alt = F.alteracoes(await F.ficha(t, n, a), F.numero_do_artigo(artigo) if artigo else None)
     except F.ErroLegislacao as e:
         return f"Erro: {e}"
     return _ok({"norma": f"{t} {n}/{a}", "artigo": artigo, "total": len(alt), "alteracoes": alt[-limite:],

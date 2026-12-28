@@ -165,7 +165,8 @@ async def test_ferramenta_norma_comum_sem_campos_novos(monkeypatch):
         return "https://planalto/l6404.htm", "LEI Nº 6.404, DE 15 DE DEZEMBRO DE 1976\nArt. 1º A companhia.\nArt. 2º Pode ser."
     monkeypatch.setattr(F, "texto_planalto", falso)
     d = json.loads(await S.legislacao_artigo(artigo="1", norma="lei das sa", com_alteracoes=False))
-    assert list(d) == ["norma", "artigo", "fonte", "texto", "alteracoes_no_artigo_segundo_o_senado", "observacao"]
+    # consultado_em entrou de propósito em 28/12/2026: o texto guardado pode ter até três dias
+    assert list(d) == ["norma", "artigo", "fonte", "consultado_em", "texto", "alteracoes_no_artigo_segundo_o_senado", "observacao"]
 
 
 # ---------------- defeito 2: decreto-lei em pasta por período e cabeçalho ----------------
