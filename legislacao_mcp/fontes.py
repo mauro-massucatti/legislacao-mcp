@@ -941,21 +941,33 @@ def extrair_artigo(texto: str, artigo: str) -> str | None:
 # "Art 3º", "Art. . 154", "Art..87", "Art. 22A." (sem hífen) e risca só o número ("Art. [[...: 115"), de modo que o
 # cabeçalho é lido na linha sem as marcas de risco. O travessão do estilo antigo ("Art. 13 - A Carteira...") tem
 # espaço depois do hífen e não é letra de artigo acrescido.
-_ORDINAL = r"(?:\s?(?:º|°|o(?![a-zà-ÿ])))?"
-_LETRA = r"(?:\s?[-‐‑–](?:([A-Z]{1,2})(?![A-Za-zà-ÿ])|([a-z])(?=\s*(?:[.)]|$)))|([A-Z]{1,2})(?=\s*(?:[.(–-]|$)))?"
+_ORDINAL = r"(?:\.?\s?[º°]|\s?o(?![a-zà-ÿ]))?"                               # "1º", "1.º", "1o"
+_LETRA = r"(?:\s?[-‐‑–](?:([A-Z]{1,2})(?![A-Za-zà-ÿ\d])|([a-z])(?=\s*(?:[.)]|$)))|([A-Z]{1,2})(?=\s*(?:[.(–-]|$)))?"
+# "Art. 22A Prazo", sem ponto: é letra, salvo se puder ser o começo da frase colado ao número ("Art. 104A companhia")
+_LETRA_COLADA = re.compile(r"([A-Z]{1,2})(?=\s+\S)")
+_COMECO_DE_FRASE = {"A", "O", "E", "AS", "OS", "AO", "NA", "NO", "DA", "DO", "DE", "EM", "SE", "UM"}
+_ROTULO_ESTRANHO = re.compile(r"[-‐‑–]?[A-Z]{1,2}\d[\w-]*")                  # "10-A2": limita o anterior e não responde por 10-A
 _NUMERO = rf"(\d{{1,3}}(?:\.\d{{3}})+(?!\d)|\d+){_ORDINAL}{_LETRA}"
 _CABECA = re.compile(r"\s*(?:Art|ART|rt(?=\. \d))[ .]*(?<=[ .])(?=\d)")
 _ROTULO_LIDO = re.compile(_NUMERO)
-_REMISSAO = re.compile(r"\s*(?:,|(?:d[aeo]s?|dest[ae]s?|dess[ae]s?|e|ou|c/c|combinado)\s)")
-_ITEM_DE_FAIXA = re.sub(r"\((?!\?)", "(?:", _NUMERO)
-_FAIXA = re.compile(rf"\s*(?:Art|ART)[sS]?[ .]*({_ITEM_DE_FAIXA}(?:(?:\s*[.,;]?\s+(?:a|ao|até|e)\s+|\s*[,;]\s*)(?:o\s+)?(?:art\.\s*)?"
+# "Art. 7º da Lei X", "Art. 22-A. da Lei X"; depois do ponto, "e" não: "Art. 117. e Parágrafo único. (Revogados...)"
+_REMISSAO = re.compile(r"\s*(?:,|(?:d[aeo]s?|dest[ae]s?|dess[ae]s?|e|ou|c/c|combinado)\s)|\.\s*(?:d[aeo]s?|dest[ae]s?|dess[ae]s?)\s")
+_ITEM_LIDO = re.compile(rf"(\d{{1,3}}(?:\.\d{{3}})+(?!\d)|\d+){_ORDINAL}(?:\s?[-‐‑–]\s?([A-Z]{{1,2}}|[a-z])(?![A-Za-zà-ÿ])|([A-Z]{{1,2}})(?![A-Za-zà-ÿ]))?")
+_ITEM_DE_FAIXA = re.sub(r"\((?!\?)", "(?:", _ITEM_LIDO.pattern)
+_FAIXA = re.compile(rf"\s*(?:Art|ART)[sS]?[ .]*({_ITEM_DE_FAIXA}(?:(?:\s*[.,;]?\s+(?:a|ao|até|e)\s+|\s*[,;]\s*)(?:o\s+)?(?:[Aa]rt\.\s*)?"
                     rf"{_ITEM_DE_FAIXA})+)[\s.\-–]*\(?\s*(?i:revogad|vetad|suprimid)")
 _PARTIDO = re.compile(r" (\d{1,2})(?=\s?[.\-–º])")
 _MILHAR_PARTIDO = re.compile(r"\. (\d{3})(?!\d)")
 _ABRE_ASPA = re.compile(r"\s*[“\"‘]")
 _ASPA_DEPOIS_DO_CAPUT = re.compile(r":\s*[“\"‘][^”\"’]*$")
 _COMANDO_DE_ALTERACAO = re.compile(r"(?i)(?:passam? a (?:vigorar|viger|ter)|seguintes? (?:reda[çc]|altera[çc]|modifica[çc]|artigo|"
-                                   r"acr[ée]scimo)|acresc(?:id|ent)|acrescente)[^\n]*:\s*$")
+                                   r"acr[ée]scimo)|acresc(?:id|ent)|acrescente)")
+
+
+def _anuncia(linha: str) -> bool:
+    """"... passa a vigorar com a seguinte redação:". O fim se olha antes: procurar o verbo e ler até o fim a cada
+    repetição dele levava tempo quadrático."""
+    return linha.rstrip().endswith(":") and _COMANDO_DE_ALTERACAO.search(linha) is not None
 
 
 def _sem_marcas(linha: str) -> str:
@@ -989,6 +1001,10 @@ def _ler_rotulo(vista: str, ultimo: int) -> tuple[int, str, int] | None:
     if not m:
         return None
     numero, letra, fim = m[1].replace(".", ""), (m[2] or m[3] or m[4] or "").upper(), m.end()
+    if estranho := _ROTULO_ESTRANHO.match(vista, fim):
+        return int(numero), numero + estranho[0], estranho.end()
+    if not letra and (x := _LETRA_COLADA.match(vista, fim)) and (x[1] not in _COMECO_DE_FRASE or ultimo >= int(numero)):
+        letra, fim = x[1], x.end()                                      # A e O só são letra se o artigo base já passou
     if not letra:
         if (p := _PARTIDO.match(vista, fim)) and int(numero + p[1]) == ultimo + 1:
             numero, fim = numero + p[1], p.end()
@@ -1019,8 +1035,8 @@ def _itens_da_faixa(vista: str) -> list[tuple[str, str]] | None:
         return None
     itens: list[tuple[str, str]] = []
     fim = 0
-    for x in _ROTULO_LIDO.finditer(m[1]):
-        rotulo = x[1].replace(".", "") + (f"-{(x[2] or x[3] or x[4]).upper()}" if x[2] or x[3] or x[4] else "")
+    for x in _ITEM_LIDO.finditer(m[1]):
+        rotulo = x[1].replace(".", "") + (f"-{(x[2] or x[3]).upper()}" if x[2] or x[3] else "")
         if itens and re.search(r"\s(?:a|ao|até)\s", m[1][fim:x.start()]):
             itens[-1] = (itens[-1][0], rotulo)
         else:
@@ -1048,25 +1064,39 @@ def _transcricoes(texto: str) -> tuple[list[tuple[int, int, bool]], list[int]]:
     for m in re.finditer(r"(?m)^[^\n]+$", texto):
         linha = _sem_marcas(m.group(0))
         if not re.search(r"\w", linha):
+            if aberta is not None and _fecha_aspa(linha):                # a aspa que fecha sozinha na linha
+                pares.append((aberta, m.end(), forte))
+                aberta, anuncio = None, forte
             continue
         abre = _ABRE_ASPA.match(linha)
         if aberta is not None and abre and linha[abre.end() - 1] == "“" and _CABECA.match(linha, abre.end()):
             pares.append((aberta, m.start() - 1, False))                # a aspa anterior nunca fechou
             aberta = None
         if aberta is None:
-            no_meio = not abre and (a := _ASPA_DEPOIS_DO_CAPUT.search(linha)) and _COMANDO_DE_ALTERACAO.search(linha[:a.start() + 1])
+            no_meio = not abre and (a := _ASPA_DEPOIS_DO_CAPUT.search(linha)) and _anuncia(linha[:a.start() + 1])
             if abre or no_meio:
                 aberta, forte = (m.start() if abre else m.end()), bool(anuncio or no_meio)
                 if abre and _fecha_aspa(linha[abre.end():]):
                     aberta, anuncio = None, forte
                 continue
-            anuncio = bool(_COMANDO_DE_ALTERACAO.search(linha))
+            anuncio = _anuncia(linha)
             if anuncio:
                 anuncios.append(m.end())
         elif _fecha_aspa(linha):
             pares.append((aberta, m.end(), forte))
             aberta, anuncio = None, forte
     return pares, anuncios
+
+
+_NUMERO_TROCADO = re.compile(r"\s*\[\[texto anterior ou revogado: (?:Art|ART)[ .]*\d[\d.]*\s?[º°o]?(?:-[A-Z])?[ .]*\]\]\s*(?=\d)")
+
+
+def _continua_aspa(texto: str, par: tuple[int, int, bool], n: int) -> bool:
+    """Se a transcrição começa por artigo (“Art. 5º ...), termina em (NR) e `n` segue a numeração dela."""
+    linha = _sem_marcas(texto[par[0]:texto.find("\n", par[0])])
+    abre = _ABRE_ASPA.match(linha)
+    lido = _ler_rotulo(linha[abre.end():], 0) if abre else None
+    return bool(lido) and n > lido[0] and re.search(r"\(NR\)[\s.;]*$", texto[max(par[0], par[1] - 20):par[1]]) is not None
 
 
 def _abertura_de_artigos(texto: str) -> list[dict]:
@@ -1096,7 +1126,10 @@ def _abertura_de_artigos(texto: str) -> list[dict]:
                 n, rotulo = int(faixa[0][0].partition("-")[0]), " e ".join(" a ".join(dict.fromkeys(x)) for x in faixa)
                 ate = max(int(x[1].partition("-")[0]) for x in faixa)
             else:
-                vigente = None if resto.lstrip().startswith(MARCA) else _ler_rotulo(re.sub(r"\s+", " ", _so_vigente(resto)), ultimo)
+                ativa = re.sub(r"\s+", " ", _so_vigente(resto))
+                if trocado := _NUMERO_TROCADO.match(resto):             # "[[Art. 7º]] 8º Prazo": o prefixo foi riscado junto
+                    ativa = "Art. " + ativa.lstrip()
+                vigente = None if resto.lstrip().startswith(MARCA) and not trocado else _ler_rotulo(ativa, ultimo)
                 lido = vigente or _ler_rotulo(nua, ultimo)              # "Art. [[7º]] 8º": vale o número não riscado
                 if not lido:
                     continue
@@ -1108,8 +1141,8 @@ def _abertura_de_artigos(texto: str) -> list[dict]:
             while k < len(anuncios) and anuncios[k] < (saida[-1]["pos"] if saida else 0):
                 k += 1
             saida.append({"pos": pos, "n": n, "ate": ate, "rotulo": rotulo, "faixa": faixa, "aspa": i if dentro else None,
-                          "anunciada": dentro and pares[i][2], "citado": False, "duvida": False,
-                          "riscado": resto.lstrip().startswith(MARCA) or _so_vigente(resto).strip() in ("Art.", ""),
+                          "anunciada": dentro and pares[i][2], "continua_aspa": dentro and _continua_aspa(texto, pares[i], n), "citado": False, "duvida": False,
+                          "riscado": (resto.lstrip().startswith(MARCA) and not _NUMERO_TROCADO.match(resto)) or _so_vigente(resto).strip() in ("Art.", ""),
                           "apos_anuncio": not dentro and k < len(anuncios) and anuncios[k] < pos
                           and not re.search("[“\"‘]", texto[anuncios[k]:pos])})
     _marcar_citados(saida, texto)
@@ -1143,7 +1176,7 @@ def _marcar_citados(abre: list[dict], texto: str) -> None:
     for k, a in enumerate(abre):
         if a["aspa"] is None:
             por_numero.setdefault(a["n"], []).append(k)
-    ultimo, i = 0, 0
+    ultimo, i, salto = 0, 0, False
     while i < len(abre):
         a = abre[i]
         fim = i + 1
@@ -1164,6 +1197,9 @@ def _marcar_citados(abre: list[dict], texto: str) -> None:
                     x["citado"] = True
                 i = fim
                 continue
+            if depois is None:                                          # nada depois que diga de quem é a numeração
+                for x in abre[i:fim]:
+                    x["duvida"] = x["anunciada"] and x["continua_aspa"]
         ate = None
         if ultimo and a["rotulo"] != "1":
             if a["n"] not in (ultimo, ultimo + 1):
@@ -1177,7 +1213,11 @@ def _marcar_citados(abre: list[dict], texto: str) -> None:
                 x["citado"] = True
             i = ate
             continue
-        if a["apos_anuncio"] and (a["n"] not in (ultimo, ultimo + 1) or "(NR)" in texto[a["pos"]:abre[i + 1]["pos"] if i + 1 < len(abre) else len(texto)]):
+        fora_da_ordem = a["n"] not in (ultimo, ultimo + 1)
+        salto = not fora_da_ordem if salto else fora_da_ordem and a["apos_anuncio"]     # o seguinte ao duvidoso segue duvidoso
+        if salto:
+            a["duvida"] = True
+        elif a["apos_anuncio"] and (a["n"] not in (ultimo, ultimo + 1) or "(NR)" in texto[a["pos"]:abre[i + 1]["pos"] if i + 1 < len(abre) else len(texto)]):
             a["duvida"] = True
         ultimo = a["ate"]
         i += 1
@@ -1191,18 +1231,26 @@ def _rotulo(artigo: str) -> str:
 
 _ASSINATURA = re.compile(r"(?m)^(?:Bras[ií]lia|Rio de Janeiro)\b[^\n\d]{0,20}\d{1,2}[^\n\d]{0,25}\d{4}\b")
 _TITULO_ANEXO = re.compile(r"(?m)^(?:\[\[texto anterior ou revogado: )?(?:ANEXOS?|Anexo)\b[ .]*(?:[IVXLC]+\b|\d+|[ÚU]NICO|[úu]nico|$|[-–(:])[^\n]*$")
+_ANEXO_CITADO = re.compile(r"(?m)^Anexos?\s+(?:[IVXLC]+|\d+|[úu]nico)\s+(?:[aà]|d[aeo]s?|dest[ae]s?|e|que)\s[^\n]*[.;,:]$")
+
+
+def _titulo_de_anexo(texto: str, desde: int = 0) -> int | None:
+    """Onde está o primeiro título de anexo; "Anexo I desta Lei.", em começo de linha, é remissão no meio de um artigo."""
+    return next((m.start() for m in _TITULO_ANEXO.finditer(texto, desde) if not _ANEXO_CITADO.match(texto, m.start())), None)
 
 
 def _sem_encerramento(bloco: str) -> str:
     """Depois do último artigo vêm a assinatura e, às vezes, anexos e tabelas, que não são texto dele."""
-    cortes = [m.start() for m in (_ASSINATURA.search(bloco), _TITULO_ANEXO.search(bloco)) if m and m.start() > 0]
+    assinatura = _ASSINATURA.search(bloco)
+    cortes = [x for x in (assinatura and assinatura.start(), _titulo_de_anexo(bloco)) if x]
     return bloco[:min(cortes)].strip() if cortes else bloco
 
 
 def anexo_depois(texto: str, bloco: str) -> bool:
     """Se o artigo é o último do texto e depois dele há anexo, que a resposta não traz."""
     resto = texto[texto.find(bloco) + len(bloco):].lstrip()
-    return bool((_ASSINATURA.match(resto) or _TITULO_ANEXO.match(resto)) and _TITULO_ANEXO.search(resto))
+    titulo = _titulo_de_anexo(resto)
+    return titulo is not None and (titulo == 0 or _ASSINATURA.match(resto) is not None)
 
 
 def _ocorrencias(texto: str, artigo: str) -> tuple[list[dict], list[dict]]:
@@ -1227,6 +1275,9 @@ def _ocorrencias(texto: str, artigo: str) -> tuple[list[dict], list[dict]]:
         for a in abre:
             if a["faixa"] and _na_faixa(n, a["faixa"]):
                 linha = texto[a["pos"]:].partition("\n")[0].strip()
+                if not a["citado"] and proprios:                        # o artigo está lá, e uma linha à parte o revoga em conjunto
+                    proprios[0].setdefault("faixa", linha)
+                    continue
                 (citados if a["citado"] else proprios).append({"texto": linha, "duvida": a["duvida"]})
     return proprios, citados
 
@@ -1308,18 +1359,23 @@ def _cabecalhos(texto: str) -> list[tuple[int, int, bool]]:
 def partes(texto: str) -> list[dict]:
     """Divide o texto onde a numeração dos artigos recomeça (Art. 1 de novo, seguido de Art. 2) depois de um
     marco: a nota "Este texto não substitui o publicado..." ou um título (ANEXO, CONSOLIDAÇÃO, REGULAMENTO,
-    ATO DAS DISPOSIÇÕES...). O título do ADCT, ou o de um anexo depois do qual a numeração anterior não volta,
+    ATO DAS DISPOSIÇÕES...). Artigo que venha depois da assinatura e de um título, fora da ordem, é do anexo (contrato ou
+    regulamento-modelo), qualquer que seja o número. O título do ADCT, ou o de um anexo depois do qual a numeração anterior não volta,
     dispensa o art. 2º. Sem recomeço com marco, uma parte só, e nada muda na extração."""
     cabs = _cabecalhos(texto)
     cortes: list[tuple[int, str]] = []
     maior, anterior = 0, 0
     for i, (pos, num, com_letra) in enumerate(cabs):
-        if num == 1 and maior >= 1 and not com_letra:
-            marcos = list(_MARCO.finditer(texto, anterior, pos))
+        fim_do_ato = maior >= 1 and num not in (maior, maior + 1) and _ASSINATURA.search(texto, anterior, pos)
+        if maior >= 1 and (num == 1 or fim_do_ato):
+            marcos = [m for m in _MARCO.finditer(texto, anterior, pos) if not _ANEXO_CITADO.match(texto, m.start())]
             titulos = [m.group(0).strip() for m in marcos if not _NOTA_PUBLICACAO.match(m.group(0))]
+            adct = any(_ADCT.match(x) for x in titulos)
+            if com_letra and not adct and not fim_do_ato:               # 1º-A só abre parte nova sob o título do ADCT
+                marcos = []
             seguido = any(n == 2 for _, n, _ in cabs[i + 1:i + 25])
             volta = any(n == maior + 1 for _, n, _ in cabs[i + 1:])
-            if marcos and (seguido or any(_ADCT.match(x) for x in titulos) or (titulos and not volta)):
+            if marcos and (seguido and num == 1 or adct or (titulos and not volta) or (fim_do_ato and titulos)):
                 rotulo = titulos[0] if titulos else "anexo"
                 if len(titulos) > 1 and re.fullmatch(r"(?i)ANEXO(?:\s+[IVXLC\d]+)?", rotulo):
                     rotulo = f"{rotulo}: {titulos[1]}"          # "ANEXO: REGULAMENTO DO IMPOSTO..."
@@ -1352,6 +1408,8 @@ def localizar_artigo(texto: str, artigo: str, parte: str = "principal") -> dict 
     parte: "principal" (padrão), "ato" (a primeira numeração: o decreto de aprovação; na Constituição, o texto
     permanente) ou "anexo" (a seguinte: a Consolidação, o Regulamento, o ADCT)."""
     ps = partes(texto)
+    if len(ps) == 1 and parte == "anexo":
+        return None                             # não há segunda numeração: devolver a única seria trocar o artigo pedido
     if len(ps) == 1:
         proprios, _ = _ocorrencias(texto, artigo)
         return _com_duvida({"texto": proprios[0]["texto"]}, proprios[0]) if proprios else None
@@ -1379,7 +1437,10 @@ def localizar_artigo(texto: str, artigo: str, parte: str = "principal") -> dict 
 def _com_duvida(r: dict, bloco: dict) -> dict:
     if bloco["duvida"]:
         r["aviso_recorte"] = ("Não foi possível determinar se este artigo é da própria norma ou de outra, que ela altera e "
-                              "transcreve sem aspas no artigo anterior. Confira na fonte antes de citar.")
+                              "transcreve no artigo anterior. Confira na fonte antes de citar.")
+    if bloco.get("faixa") and re.search(r"\w", re.sub(r"\([^()]*\)", "", _so_vigente(bloco["texto"]))):
+        r["aviso_revogacao_em_conjunto"] = (f"Outra linha da página trata deste artigo em conjunto com outros: '{bloco['faixa'][:300]}'. "
+                                            "Pode estar revogado: confira na fonte antes de citar.")
     return r
 
 
