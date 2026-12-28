@@ -13,7 +13,6 @@ Fontes de legislação federal.
 from __future__ import annotations
 
 import hashlib
-import html
 import asyncio
 import json
 import logging
@@ -21,6 +20,7 @@ import os
 import re
 import time
 import weakref
+from html.parser import HTMLParser
 from pathlib import Path
 
 import httpx
@@ -374,23 +374,129 @@ def _decodificar(b: bytes) -> str:
         return b.decode("windows-1252", "replace")
 
 
-_RISCO = re.compile(r"<(strike|s|del)\b[^>]*>(.*?)</\1\s*>", re.I | re.S)
+# Elementos de formatação do HTML: aberto dentro de um parágrafo e não fechado, o navegador os reabre no seguinte.
+_FORMATACAO = {"a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u"}
+_BLOCOS = {"address", "blockquote", "center", "dd", "div", "dl", "dt", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li",
+           "ol", "p", "pre", "table", "tbody", "tfoot", "thead", "tr", "ul"}
+_CELULAS = {"td", "th", "caption"}
+_VAZIOS = {"area", "base", "basefont", "br", "col", "hr", "img", "input", "link", "meta", "param", "wbr"}
+_CORPO_RISCADO = re.compile(r"text-decoration(?:-line)?\s*:[^;]*line-through", re.I)
+MARCA = "[[texto anterior ou revogado: "
+
+
+class _Leitor(HTMLParser):
+    """Lê a página como o navegador a mostra: (trecho, riscado) em ordem. O Planalto risca de dois modos, com
+    <strike>, <s> ou <del> e com style="text-decoration:line-through"; este é o da LC 123/2006 e da LC 214/2025, e
+    até 28/12/2026 passava sem marca, de modo que a redação antiga saía como vigente."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.pilha: list[tuple[str, bool]] = []
+        self.riscos = 0
+        self.saida: list[tuple[str, bool]] = []
+        self.mudo: str | None = None
+
+    def _abrir(self, tag: str, riscado: bool) -> None:
+        self.pilha.append((tag, riscado))
+        self.riscos += riscado
+
+    def _tirar(self, i: int) -> None:
+        self.riscos -= self.pilha.pop(i)[1]
+
+    def _fechar_ate(self, i: int) -> None:
+        """Fecha tudo da posição i para cima; a formatação que ficou aberta continua valendo."""
+        reabrir = [e for e in self.pilha[i + 1:] if e[0] in _FORMATACAO]
+        while len(self.pilha) > i:
+            self._tirar(-1)
+        for tag, riscado in reabrir:
+            self._abrir(tag, riscado)
+
+    def _procurar(self, tag: str, barreira: set[str]) -> int | None:
+        for i in range(len(self.pilha) - 1, -1, -1):
+            if self.pilha[i][0] == tag:
+                return i
+            if self.pilha[i][0] in barreira:
+                return None
+        return None
+
+    def handle_starttag(self, tag, attrs):
+        if self.mudo:
+            if tag == "body":
+                self.mudo = None
+            else:
+                return
+        if tag in ("script", "style", "head", "title"):
+            self.mudo = tag
+            return
+        if tag in _BLOCOS and (i := self._procurar("p", _CELULAS)) is not None:
+            self._fechar_ate(i)
+        if tag in _BLOCOS or tag == "br":
+            self.saida.append(("\n", False))
+        elif tag in _CELULAS:
+            self.saida.append((" ", False))
+        if tag in _VAZIOS:
+            return
+        estilo = next((v for k, v in attrs if k == "style" and v), "")
+        self._abrir(tag, tag in ("strike", "s", "del") or bool(_CORPO_RISCADO.search(estilo)))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)          # em HTML, a barra de <span/> não fecha nada
+
+    def handle_endtag(self, tag):
+        if self.mudo:
+            if tag == self.mudo:
+                self.mudo = None
+            return
+        if tag in _BLOCOS:
+            self.saida.append(("\n", False))
+            if (i := self._procurar(tag, _CELULAS if tag not in ("table", "tr", "tbody", "thead", "tfoot") else set())) is not None:
+                self._fechar_ate(i)
+        elif tag in _CELULAS:
+            self.saida.append((" ", False))
+            if (i := self._procurar(tag, {"table"})) is not None:       # formatação não atravessa célula
+                while len(self.pilha) > i:
+                    self._tirar(-1)
+        elif tag in _FORMATACAO:
+            if (i := self._procurar(tag, _CELULAS)) is not None:
+                self._tirar(i)
+        elif (i := self._procurar(tag, _BLOCOS | _CELULAS)) is not None:
+            self._fechar_ate(i)
+
+    def handle_data(self, dados):
+        if self.mudo:
+            return
+        if dados.strip() in ("o", "a") and any(t == "sup" for t, _ in self.pilha[-4:]):
+            dados = {"o": "º", "a": "ª"}[dados.strip()]                  # n<sup>o</sup>, 1<sup>a</sup>
+        self.saida.append((re.sub(r"\s+", " ", dados), self.riscos > 0))
 
 
 def limpar_planalto(h: str) -> str:
-    h = re.sub(r"(?is)<(script|style|head)\b.*?</\1>", " ", h)
-    # quebra de linha do código-fonte não é parágrafo: no Planalto ela cai no meio da frase e
-    # punha remissões ("art. 856") no começo de linha, onde passavam por artigo novo (CPC 855)
-    h = re.sub(r"\s+", " ", h)
-    # texto revogado ou de redação anterior vem riscado: marcar em vez de perder
-    h = _RISCO.sub(lambda m: " [[texto anterior ou revogado: " + re.sub(r"<[^>]+>", " ", m.group(2)) + "]] ", h)
-    h = re.sub(r"(?i)<br\s*/?>|</p>|</div>|</h\d>|</tr>", "\n", h)
-    h = re.sub(r"<[^>]+>", " ", h)
-    h = html.unescape(h).replace(" ", " ")
-    h = re.sub(r"[ \t]+", " ", h)
-    h = re.sub(r" +([,;:])", r"\1", h)                       # "art. 856 ," vira "art. 856,"
-    h = "\n".join(linha.strip() for linha in h.splitlines())
-    return re.sub(r"\n{3,}", "\n\n", h).strip()
+    """O texto da página, um parágrafo por linha, com o trecho riscado entre [[ ]] em cada linha que o tenha.
+    Marca de formatação não vira espaço: o Planalto parte palavra e número no meio (R$ 4.800.000,<span>00)."""
+    leitor = _Leitor()
+    leitor.feed(h)
+    leitor.close()
+    linhas: list[list[tuple[str, bool]]] = [[]]
+    for trecho, riscado in leitor.saida:
+        if trecho == "\n":
+            linhas.append([])
+        else:
+            linhas[-1].append((trecho, riscado))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(_montar_linha(linha) for linha in linhas)).strip()
+
+
+def _montar_linha(trechos: list[tuple[str, bool]]) -> str:
+    grupos: list[list] = []
+    for trecho, riscado in trechos:
+        if grupos and (grupos[-1][1] == riscado or not trecho.strip()):
+            grupos[-1][0] += trecho                                     # espaço não abre nem fecha risco
+        elif grupos and not grupos[-1][0].strip():
+            grupos[-1] = [grupos[-1][0] + trecho, riscado]
+        else:
+            grupos.append([trecho, riscado])
+    linha = "".join(f" {MARCA}{t.strip()}]] " if r and t.strip() else t for t, r in grupos)
+    linha = re.sub(r"[ \t\xa0]+", " ", linha)
+    return re.sub(r" +([,;:])", r"\1", linha).strip()                   # "art. 856 ," vira "art. 856,"
 
 
 def extrair_artigo(texto: str, artigo: str) -> str | None:
