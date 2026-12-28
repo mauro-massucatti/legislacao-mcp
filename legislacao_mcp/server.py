@@ -94,6 +94,17 @@ AMBIGUOS = {
     "lei do mercado de capitais": "Lei 6.385/1976 (a da CVM) ou Lei 4.728/1965",
 }
 SEM_ANO = {"lc 123": ("lc", "123", "2006"), "lei complementar 123": ("lc", "123", "2006")}
+# Só com o nome exato. Ficam fora de F.APELIDOS porque há quem procure aquela lista dentro de um texto corrido, onde "código penal"
+# casaria em "Código Penal Militar".
+APELIDOS_EXATOS = {
+    "constituicao federal": ("constituicao", "", "1988"),
+    "codigo penal": ("decreto-lei", "2848", "1940"), "cp": ("decreto-lei", "2848", "1940"),
+    "codigo de processo penal": ("decreto-lei", "3689", "1941"), "cpp": ("decreto-lei", "3689", "1941"),
+    "lei de recuperacao judicial": ("lei", "11101", "2005"), "estatuto da advocacia": ("lei", "8906", "1994"),
+    "lei do inquilinato": ("lei", "8245", "1991"), "lei de liberdade economica": ("lei", "13874", "2019"),
+    "lei de propriedade industrial": ("lei", "9279", "1996"), "lei da propriedade industrial": ("lei", "9279", "1996"),
+    "codigo comercial": ("lei", "556", "1850"),
+}
 
 
 def _resolver(norma: str | None, tipo: str | None, numero: str | None, ano: str | None) -> tuple[str, str, str]:
@@ -106,6 +117,8 @@ def _resolver(norma: str | None, tipo: str | None, numero: str | None, ano: str 
             return SEM_ANO[chave]
         if chave in F.APELIDOS:
             return F.APELIDOS[chave]
+        if chave in APELIDOS_EXATOS:
+            return APELIDOS_EXATOS[chave]
         # "Lei 6.404/1976", e também a forma de citação "Lei nº 14.443, de 2022" ou "de 12 de janeiro de 1996"
         m = re.match(r"(lei complementar|lc|lcp|decreto-lei|decreto lei|del|decreto|dec|lei|emenda constitucional|ec|emc|"
                      r"medida provisoria|mp|mpv)\s*(?:n[ºo°]?\.?\s*)?([\d.]+(?:-\d{1,2}(?!\d))?)"

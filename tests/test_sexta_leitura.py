@@ -118,3 +118,49 @@ def test_hoje_e_o_dia_em_brasilia(monkeypatch):
     monkeypatch.setattr(F.datetime, "datetime", Relogio)
     monkeypatch.setattr(F.datetime, "date", Dia)
     assert F.hoje().isoformat() == "2027-02-01"
+
+
+# ---------------- número pedido ----------------
+
+@pytest.mark.parametrize("pedido,saida", [("4 o -A", "4-A"), ("Art. 4 o -A.", "4-A"), ("5 o", "5"),
+                                          ("4o-A", "4-A"), ("5oA", "5-A")])                                  # os dois últimos: controles
+def test_ordinal_solto_do_texto_copiado(pedido, saida):
+    assert F.numero_do_artigo(pedido) == saida
+
+
+@pytest.mark.parametrize("pedido", ["337 o", "337o", "5 oab", "5 OAB"])
+def test_ordinal_solto_nao_abre_porta_a_outro_artigo(pedido):
+    """Controle."""
+    with pytest.raises(F.ErroLegislacao):
+        F.numero_do_artigo(pedido)
+
+
+def test_disposicao_transitoria_fora_da_constituicao_nao_manda_ao_adct():
+    with pytest.raises(F.ErroLegislacao, match="mantenha a mesma norma"):
+        F.numero_do_artigo("art. 2.028 das disposições finais e transitórias")
+    with pytest.raises(F.ErroLegislacao, match="use|informe.*ADCT"):     # controle
+        F.numero_do_artigo("5º do Ato das Disposições Constitucionais Transitórias")
+
+
+# ---------------- apelidos ----------------
+
+@pytest.mark.parametrize("apelido,norma", [
+    ("Código Penal", ("decreto-lei", "2848", "1940")), ("CP", ("decreto-lei", "2848", "1940")),
+    ("Código de Processo Penal", ("decreto-lei", "3689", "1941")), ("CPP", ("decreto-lei", "3689", "1941")),
+    ("Lei de Recuperação Judicial", ("lei", "11101", "2005")), ("Estatuto da Advocacia", ("lei", "8906", "1994")),
+    ("Lei do Inquilinato", ("lei", "8245", "1991")), ("Lei de Propriedade Industrial", ("lei", "9279", "1996")),
+    ("Lei de Liberdade Econômica", ("lei", "13874", "2019")), ("Código Comercial", ("lei", "556", "1850")),
+    ("Constituição Federal", ("constituicao", "", "1988"))])
+def test_apelidos_novos(apelido, norma):
+    assert S._resolver(apelido, None, None, None) == norma
+
+
+def test_apelido_novo_so_vale_pelo_nome_exato():
+    assert not set(S.APELIDOS_EXATOS) & (set(F.APELIDOS) | set(S.AMBIGUOS))                                  # controle
+    with pytest.raises(F.ErroLegislacao):
+        S._resolver("Código Penal Militar", None, None, None)
+
+
+def test_codigo_comercial_tem_endereco_proprio():
+    assert F.candidatos("lei", "556", "1850")[0].endswith("/leis/lim/lim556.htm")
+    assert not any("/lim/" in u for u in F.candidatos("lei", "8245", "1991"))                                # controle

@@ -161,9 +161,10 @@ def _artigos_do_senado(dispositivo: str) -> list[str]:
             for m in re.finditer(r"(?i)\bart\.?\s*(\d+(?:\.\d{3})*)(?:\s?[º°])?(?:\s?-?([a-z]{1,2})(?![\w-]))?(?![\d-])", dispositivo)]
 
 
-# O "o" do ordinal só se aceita minúsculo e até o 9 ("5o"): em "337O" pode ser a letra do art. 337-O do Código Penal.
+# O "o" do ordinal só se aceita minúsculo e até o 9 ("5o" e, em texto copiado da página, "4 o -A"): em "337O" pode ser a letra do
+# art. 337-O do Código Penal.
 # Duas letras só coladas ao hífen e começadas por A ou B (22-AB): "5º - II" é inciso, "5º - CF" é a Constituição.
-_ARTIGO_PEDIDO = re.compile(r"(?:[Aa][Rr][Tt](?:[Ii][Gg][Oo])?\b\.?\s*)?(\d{1,3}(?:\.\s?\d{3})+|\d+)(?:\.?\s?[º°]|(?<=\b\d)o)?"
+_ARTIGO_PEDIDO = re.compile(r"(?:[Aa][Rr][Tt](?:[Ii][Gg][Oo])?\b\.?\s*)?(\d{1,3}(?:\.\s?\d{3})+|\d+)(?:\.?\s?[º°]|(?<=\b\d)(?:o|\s?o(?![A-Za-z])))?"
                             r"(?:\s?[-‐‑–\u2014]\s?([A-Za-z])|[-‐‑–\u2014]?([ABab][A-Za-z])|([A-Za-z]))?\.?")
 
 
@@ -178,8 +179,11 @@ def numero_do_artigo(artigo: str) -> str:
     if re.search(r"(?i)[úu]nico", str(artigo)) and not re.search(r"\d", str(artigo)):
         raise ErroLegislacao("Este conector só localiza artigo com número: norma de artigo único se lê na fonte, cujo endereço "
                              "legislacao_norma informa.")
-    if re.search(r"(?i)adct|transit", str(artigo)):
+    if re.search(r"(?i)adct|constitucionais\s+transit", str(artigo)):
         raise ErroLegislacao(f"Para '{artigo}', informe só o número em 'artigo', norma='constituição' e parte='anexo' (o ADCT).")
+    if re.search(r"(?i)transit", str(artigo)):                     # o art. 2.028 do Código Civil também é disposição transitória
+        raise ErroLegislacao(f"Para '{artigo}', informe só o número em 'artigo' e mantenha a mesma norma. Só para o ADCT da "
+                             "Constituição use norma='constituição' e parte='anexo'.")
     raise ErroLegislacao(f"Não reconheci o artigo '{artigo}'. Informe só o número ('50', '1.033') e, em artigo acrescido, a letra "
                          "com hífen ('1.052-A', '337-O'): parágrafos, incisos e alíneas vêm no texto do artigo.")
 
@@ -480,6 +484,8 @@ def candidatos(tipo: str, numero: str, ano: str) -> list[str]:
         if 2000 <= a <= 2003:
             bases += [f"leis/{a}/l{n}", f"leis/{a}/l{pontuado}"]
         bases.append(f"leis/l{n}")
+        if a < 1890:                                                # leis do Império: o Código Comercial é leis/lim/lim556.htm
+            return [f"{PLANALTO}/leis/lim/lim{n}.htm"] + _com_sufixos(bases)
         if a < 2004:                                                # Lei 8.666/1993: só existe leis/l8666cons.htm
             return _com_sufixos(bases) + [f"{PLANALTO}/leis/l{n}cons.htm"]
     elif tipo == "lc":
