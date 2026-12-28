@@ -139,7 +139,13 @@ pode ter falhado); norma de artigo único se lê na fonte. O cruzamento com o
 Senado compara notas, não redações: a nota de um inciso pode encobrir mudança do
 caput feita pela mesma lei, e a data de vigência escrita na linha seguinte à nota
 não é ligada a ela. Vigência que depende de um acontecimento, e não de data, não
-gera aviso.
+gera aviso. O aviso de vigência da norma também depende de o prazo estar escrito do modo
+usual ("após decorridos N dias de sua publicação", em dias corridos, na mesma
+linha): prazo só por extenso com ordinal composto, em dias úteis, em etapas
+sucessivas, partido em duas linhas ou contado de data expressa do Diário Oficial
+pode não gerar aviso, e o mesmo vale para o encerramento de medida provisória
+anotado em duas linhas ou com data. Em norma publicada há menos de um ano, leia
+a cláusula de vigência na fonte.
 
 ## Histórico legislativo (`legislacao_historico`)
 
