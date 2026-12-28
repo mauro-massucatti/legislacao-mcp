@@ -438,6 +438,14 @@ def revogacao_da_norma(alt: list[dict]) -> str | None:
                  and "provis" not in (a["efeito"] or "").lower()), None)
 
 
+def fim_da_mp(alt: list[dict]) -> str | None:
+    """"vigência encerrada (Ato ... nº 92 de 30/07/2020)" ou "rejeição (...)": como o Senado registra a MP que não virou lei."""
+    for a in reversed(alt):
+        if (m := re.search(r"(?i)declaração de (vigência encerrada|rejeição)", a["efeito"] or "")) and not a["dispositivos"]:
+            return f"{m[1].lower()} ({a['norma']})"
+    return None
+
+
 # ---------------- Planalto ----------------
 
 def _faixa_ato(ano: int) -> str | None:
@@ -1465,6 +1473,9 @@ _ANTES_DA_NOTA = re.compile(r"(?i)(?:^|[)\]]|\b(?:LEI|DECRETO|MEDIDA)\b[^a-zà-�
                             r"vig[êe]ncia|produ[çc][ãa]o\s+de\s+efeitos?|mensagem\s+de\s+veto)\s*\(?\s*$")
 
 
+_FIM_DE_MP = re.compile(r"(?i)\W*(vig[êe]ncia\s+encerrada|rejeitada|(?:perda\s+de|sem)\s+efic[áa]cia)\W*")
+
+
 def _mencoes_no_topo(texto: str) -> list[tuple[str, bool]]:
     """(menção a revogação ou conversão antes do art. 1º, se é nota sobre a norma inteira)."""
     m = next((a["pos"] for a in _abertura_de_artigos(texto[:20000])), None)
@@ -1479,6 +1490,11 @@ def _mencoes_no_topo(texto: str) -> list[tuple[str, bool]]:
             if any(re.search(r"\d{4}$", a) for a, _ in achados):
                 break
         saida += achados
+    if ler_cabecalho(texto, "mp"):                              # MP 927/2020: "Vigência encerrada"; MP 1.045/2021: "Rejeitada"
+        linhas = [x.strip() for x in topo.split("\n") if x.strip()]
+        for antes, linha in zip(["", *linhas], linhas):
+            if m := _FIM_DE_MP.fullmatch(linha):                # depois de "(Vide Medida Provisória nº ...)", a nota é da outra
+                saida.append((m[1], not re.match(r"(?i)\(?vide\s+medida\s+provis", antes)))
     return saida
 
 

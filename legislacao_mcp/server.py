@@ -146,7 +146,7 @@ async def legislacao_artigo(
         consultado = F.data_da_consulta(t, n, a, texto)         # antes de esperar o Senado: é a data deste texto
         achado = F.localizar_artigo(texto, numero_artigo, parte)
         bloco = achado["texto"] if achado else None
-        alt, todas, revogada = None, [], None
+        alt, todas, revogada, encerrada = None, [], None, None
         if com_alteracoes and t == "constituicao":
             alt = ("não consultado: o Senado não é consultado para a Constituição; as emendas estão nas notas entre "
                    "parênteses do texto")
@@ -155,6 +155,7 @@ async def legislacao_artigo(
                 det = await F.ficha(t, n, a)
                 alt, todas = F.alteracoes(det, numero_artigo), F.alteracoes(det, numero_artigo, maximo=None)
                 revogada = F.revogacao_da_norma(F.alteracoes(det))
+                encerrada = F.fim_da_mp(F.alteracoes(det)) if t == "mp" else None
             except F.ErroLegislacao as e:
                 alt = f"não consultado: {e} Assim, também não se conferiu no Senado se a norma inteira foi revogada."
         else:
@@ -164,9 +165,10 @@ async def legislacao_artigo(
         return f"Erro: {e}"
     situacao = F.situacao_no_topo(texto)
     avisos = {}
-    if situacao or revogada:
+    if situacao or revogada or encerrada:
         avisos["aviso_norma"] = ("Atenção, norma inteira: " + "; ".join(
-            x for x in (situacao and f"o Planalto diz '{situacao}'", revogada and f"o Senado registra revogação por {revogada}")
+            x for x in (situacao and f"o Planalto diz '{situacao}'", revogada and f"o Senado registra revogação por {revogada}",
+                        encerrada and f"o Senado registra {encerrada}")
             if x) + ". Não cite como direito vigente sem conferir.")
     elif mencao := F.mencao_de_revogacao_no_topo(texto):
         avisos["aviso_mencao_no_topo"] = (f"O alto da página traz '{mencao}'. Pode tratar só de um dispositivo, mas não se pôde "
