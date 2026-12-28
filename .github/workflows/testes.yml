@@ -1,6 +1,5 @@
 # Verificação automática: roda os testes sem rede (os marcados "live" ficam de fora pelo pyproject.toml).
 # Só passa a valer quando o repositório for publicado no GitHub.
-# As versões das ações abaixo não foram conferidas na origem: conferir antes de publicar.
 name: testes
 
 on:
