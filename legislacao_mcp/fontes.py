@@ -358,14 +358,18 @@ def nota_de_vigencia(bloco: str) -> bool:
 
 
 def hoje() -> datetime.date:
-    return datetime.date.today()
+    """O dia em Brasília, qualquer que seja o fuso do computador: em UTC, o aviso de vigência acabaria três horas antes."""
+    return datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=-3))).date()
 
 
 _MESES = {m: i for i, m in enumerate("janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split(), 1)}
 _MESES["marco"] = 3
 _DATA_ESCRITA = re.compile(rf"(?i)(\d{{1,2}})\s?[º°o]?\s*(?:de\s+({'|'.join(_MESES)})\s+de\s+|[/.](\d{{1,2}})[/.])(\d{{4}})")
-_POR_EXTENSO = {"trinta": 30, "quarenta e cinco": 45, "sessenta": 60, "noventa": 90, "cento e vinte": 120, "cento e oitenta": 180} | {x: i for i, x in enumerate("um dois três quatro cinco seis sete oito nove dez onze doze".split(), 1)} | {
+_POR_EXTENSO = {"onze": 11, "doze": 12, "quinze": 15, "dezoito": 18, "vinte": 20, "trinta": 30, "quarenta": 40, "sessenta": 60, "noventa": 90,
+                "cem": 100, "cento": 100, "duzentos": 200, "trezentos": 300} | {
+    x: i for i, x in enumerate("um dois três quatro cinco seis sete oito nove dez".split(), 1)} | {
     x: i for i, x in enumerate("primeiro segundo terceiro quarto quinto sexto sétimo oitavo nono décimo".split(), 1)}
+_PRAZO = re.compile(r"(?i)(\d+|\b(?:[a-zê]+ e ){0,2}[a-zêé]+)\s*(?:\([^()]*\)\s*)?(dias|m[êe]s(?:es)?|anos?)\b")
 
 
 def _datas(texto: str) -> list[datetime.date]:
@@ -384,16 +388,18 @@ def traz_data_futura(texto: str) -> bool:
         int(a) > hoje().year for a in re.findall(r"(?<![\d.,/-])(20\d\d)(?![\d-]|[.,]\d)", _DATA_ESCRITA.sub(" ", texto)))
 
 
-def _prazo_por_correr(texto: str, assinada: datetime.date | None) -> bool:
+def _prazo_por_correr(texto: str, publicada: datetime.date | None) -> bool:
     """Se o prazo contado da publicação ("após decorridos 180 dias", "primeiro dia do quarto mês subsequente") ainda pode
-    estar correndo. Conta-se da assinatura, com dez dias de folga, porque a publicação pode vir depois."""
-    if assinada is None:
+    estar correndo. Mês vale 31 dias, e há dez dias de folga, porque a data da publicação nem sempre se lê."""
+    if publicada is None:
         return False
-    fim = 0
-    for m in re.finditer(r"(?i)(\d+|\b(?:cento e |quarenta e )?[a-zê]+)\s*(?:\([^()]*\)\s*)?(dias|m[êe]s(?:es)?|anos?)\b(?=[^.;\n]{0,60}publica)", texto):
-        n = int(m[1]) if m[1].isdigit() else _POR_EXTENSO.get(m[1].lower(), 0)
-        fim = max(fim, n * {"d": 1, "m": 31, "a": 366}[m[2][0].lower()])
-    return fim > 0 and assinada + datetime.timedelta(days=min(fim, 36500) + 10) > hoje()
+    fim = 31 if re.search(r"(?i)\bprimeiro\s+dia\s+do\s+m[êe]s\s+(?:imediatamente\s+)?(?:subseq|seguinte)", texto) else 0
+    for m in _PRAZO.finditer(texto):
+        if (re.match(r"(?i)[^.;\n]{0,60}publica", texto[m.end():m.end() + 70])
+                or re.search(r"(?i)publica[^.;\n]{0,30}ap[óo]s\s+(?:decorridos?\s+)?$", texto[max(0, m.start() - 70):m.start()])):
+            n = int(m[1]) if m[1].isdigit() else sum(_POR_EXTENSO.get(x, 0) for x in m[1].lower().split(" e "))
+            fim = max(fim, n * {"d": 1, "m": 31, "a": 366}[m[2][0].lower()])
+    return fim > 0 and publicada + datetime.timedelta(days=min(fim, 36500) + 10) > hoje()
 
 
 _CLAUSULA_DE_VIGENCIA = re.compile(r"(?i)\b(?:est[ae]|[oa]\s+presente)\s+(?:lei|medida|decreto|emenda|c[óo]digo|consolida|ato)\b[^\n]{0,120}?"
@@ -403,17 +409,21 @@ _CLAUSULA_DE_VIGENCIA = re.compile(r"(?i)\b(?:est[ae]|[oa]\s+presente)\s+(?:lei|
 def vigencia_por_vir(texto: str, ano: str | None = None) -> dict | None:
     """{"onde", "trecho"} quando a nota do alto da página ou a cláusula de vigência da própria norma ("Esta Lei entra em
     vigor...") traz data que ainda não chegou ou prazo que pode estar correndo: MP 1.399/2026, art. 19, e LC 214/2025,
-    art. 544. O alcance por dispositivo não se interpreta: quem lê confere. Sem data legível no título, o prazo se conta
-    do último dia de `ano`, o do pedido: na dúvida, avisa."""
+    art. 544. O alcance por dispositivo não se interpreta: quem lê confere. O prazo se conta da publicação que a página
+    informa ou da assinatura; sem data do ano pedido no título, do último dia de `ano`: na dúvida, avisa. "estimado" diz
+    que só há prazo, contado com folga."""
     abre = [a for a in _abertura_de_artigos(texto) if not a["citado"]]
     topo = _so_vigente(texto[:min(5000, abre[0]["pos"] if abre else 5000)])
     data = re.search(r"(?im)^\s*[A-ZÀ-Ý][^\n]{0,80}?\bn[^\n]{0,40}?,\s*de\s+([^\n]{8,40})", topo)
     assinada = next(iter(_datas(data[1])), None) if data else None
-    if assinada is None and re.fullmatch(r"\d{4}", ano or "") and int(ano or 0):
-        assinada = min(datetime.date(int(ano or 0), 12, 31), hoje())
+    if re.fullmatch(r"\d{4}", ano or "") and int(ano or 0) and (assinada is None or assinada.year < int(ano or 0)):
+        assinada = min(datetime.date(int(ano or 0), 12, 31), hoje())  # data ausente ou de outro documento
+    if assinada and (dou := re.search(r"(?i)não substitui o publicado no D\.?O\.?U\.?[^\d\n]{0,15}([\d./]{8,10})", texto)):
+        assinada = max([assinada, *(d for d in _datas(dou[1]) if (d - assinada).days < 60)])
     for linha in topo.split("\n"):
-        if re.match(rf"(?i)\W*{_VIGENCIA}", linha) and nota_de_vigencia(linha) and traz_data_futura(linha):
-            return {"onde": "nota do alto da página", "trecho": linha.strip()[:300]}
+        if re.match(rf"(?i)\W*{_VIGENCIA}", linha) and nota_de_vigencia(linha) and (
+                traz_data_futura(linha) or _prazo_por_correr(linha, assinada)):
+            return {"onde": "nota do alto da página", "trecho": linha.strip()[:300], "estimado": not traz_data_futura(linha)}
     for i, a in enumerate(abre):
         bloco = texto[a["pos"]:abre[i + 1]["pos"] if i + 1 < len(abre) else len(texto)]
         if not _CLAUSULA_DE_VIGENCIA.search(bloco):
@@ -428,7 +438,8 @@ def vigencia_por_vir(texto: str, ano: str | None = None) -> dict | None:
                         adiante.append(x)
                 if adiante:
                     trecho = " / ".join(dict.fromkeys([linha, *adiante]))
-                    return {"onde": f"art. {a['rotulo']}", "trecho": trecho[:600] + (" [...]" if len(trecho) > 600 else "")}
+                    return {"onde": f"art. {a['rotulo']}", "trecho": trecho[:600] + (" [...]" if len(trecho) > 600 else ""),
+                            "estimado": not any(traz_data_futura(x) for x in adiante)}
     return None
 
 

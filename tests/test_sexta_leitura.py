@@ -59,3 +59,62 @@ def test_nota_de_outra_mp_e_lei_com_a_mesma_palavra_nao_avisam():
     mp = "MEDIDA PROVISÓRIA Nº 9, DE 1º DE MARÇO DE 2020\n(Vide Medida Provisória nº 8, de 2020)\nVigência encerrada\n\nArt. 1º Texto."
     assert F.situacao_no_topo(mp) is None
     assert F.situacao_no_topo("LEI Nº 9, DE 1º DE MARÇO DE 2020\n(Vide Medida Provisória nº 8, de 2020)\nVigência encerrada\n\nArt. 1º T.") is None
+
+
+# ---------------- vigência ----------------
+
+def test_efeitos_no_mes_seguinte_avisam_no_primeiro_mes(monkeypatch):
+    """Lei 8.112/1990, art. 252, página real."""
+    t = "LEI Nº 8.112, DE 11 DE DEZEMBRO DE 1990\n\nArt. 1º Texto.\n\n" + amostra("l8112-art252")
+    em(monkeypatch, 1990, 12, 20)
+    assert F.vigencia_por_vir(t, "1990")["onde"] == "art. 252"
+    em(monkeypatch, 2026, 12, 28)
+    assert F.vigencia_por_vir(t, "1990") is None                       # controle
+
+
+@pytest.mark.parametrize("clausula", ["entra em vigor vinte dias após a data de sua publicação",          # Decreto 13.135/2026, art. 25
+                                      "entra em vigor a contar da publicação, após decorridos 30 dias"])
+def test_prazo_por_extenso_e_na_ordem_inversa(monkeypatch, clausula):
+    em(monkeypatch, 2026, 10, 20)
+    t = f"DECRETO Nº 13.135, DE 9 DE OUTUBRO DE 2026\n\nArt. 1º Texto.\n\nArt. 2º Este Decreto {clausula}."
+    assert F.vigencia_por_vir(t, "2026")["estimado"]
+
+
+def test_prazo_se_conta_da_publicacao_quando_a_pagina_a_informa(monkeypatch):
+    em(monkeypatch, 2027, 1, 20)
+    t = "LEI Nº 9, DE 1º DE DEZEMBRO DE 2026\n\nArt. 1º A.\n\nArt. 2º Esta Lei entra em vigor após 30 dias de sua publicação.\n\n"
+    assert F.vigencia_por_vir(t, "2026") is None                       # controle
+    assert F.vigencia_por_vir(t + "Este texto não substitui o publicado no DOU de 28.12.2026", "2026")
+
+
+def test_nota_do_alto_so_com_prazo_e_data_de_outro_documento(monkeypatch):
+    em(monkeypatch, 2026, 12, 28)
+    assert F.vigencia_por_vir("LEI Nº 9, DE 20 DE DEZEMBRO DE 2026\n(Vigência após 90 dias da publicação)\nArt. 1º A.", "2026")
+    t = "LEI Nº 2.000\nMensagem nº 7, de 1º de janeiro de 2002\nArt. 1º Esta Lei entra em vigor após 180 dias de sua publicação."
+    assert F.vigencia_por_vir(t, "2026")
+
+
+async def test_aviso_de_prazo_diz_que_e_estimado(monkeypatch):
+    em(monkeypatch, 2026, 12, 28)
+    t = "LEI Nº 9, DE 20 DE DEZEMBRO DE 2026\n\nArt. 1º A.\n\nArt. 2º Esta Lei entra em vigor "
+    assert "estimado" in (await resposta(monkeypatch, t + "após 90 dias de sua publicação.", "Lei 9/2026"))["aviso_vigencia_da_norma"]
+    r = await resposta(monkeypatch, t + "em 2 de fevereiro de 2027.", "Lei 9/2026")
+    assert "estimado" not in r["aviso_vigencia_da_norma"]
+
+
+def test_hoje_e_o_dia_em_brasilia(monkeypatch):
+    """MP 1.399/2026: em 1º/02/2027, às 22h de Brasília, um servidor em UTC já está no dia 2."""
+    instante = datetime.datetime(2027, 2, 2, 1, 0, tzinfo=datetime.timezone.utc)
+
+    class Relogio(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instante.astimezone(tz)
+
+    class Dia(datetime.date):
+        @classmethod
+        def today(cls):
+            return instante.date()
+    monkeypatch.setattr(F.datetime, "datetime", Relogio)
+    monkeypatch.setattr(F.datetime, "date", Dia)
+    assert F.hoje().isoformat() == "2027-02-01"

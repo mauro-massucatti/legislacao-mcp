@@ -209,7 +209,9 @@ async def legislacao_artigo(
                                "assim que a nova é publicada, ainda que esta só valha depois. Confira a data de início.")
     if por_vir := F.vigencia_por_vir(texto, a):
         r["aviso_vigencia_da_norma"] = (f"A vigência da própria norma ({por_vir['onde']}) traz data ou prazo que ainda pode não ter "
-                                        f"chegado: '{por_vir['trecho']}'. Confira se alcança este artigo antes de citá-lo como em vigor.")
+                                        f"chegado: '{por_vir['trecho']}'. Confira se alcança este artigo antes de citá-lo como em vigor."
+                                        + (" O prazo foi estimado com alguns dias de folga e pode já ter terminado: conte-o da publicação."
+                                           if por_vir["estimado"] else ""))
     # campos novos só quando há o que dizer: as respostas das normas comuns ficam como eram
     if F.anexo_depois(texto, bloco):
         r["aviso_anexo"] = "Depois deste artigo, o último, a norma traz anexo, que não faz parte dele e não foi reproduzido: veja a fonte."
