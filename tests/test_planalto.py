@@ -74,7 +74,7 @@ def test_clt_art_2_e_o_da_consolidacao():
 
 def test_clt_parte_ato_devolve_o_decreto_lei_de_aprovacao():
     r = F.localizar_artigo(CLT, "2", parte="ato")
-    assert r["texto"].startswith("Art. 2º O presente decreto-lei") and "GETÚLIO" in r["texto"]
+    assert r["texto"].startswith("Art. 2º O presente decreto-lei") and "GETÚLIO" not in r["texto"]
     assert "Considera-se empregador" not in r["texto"]
 
 
