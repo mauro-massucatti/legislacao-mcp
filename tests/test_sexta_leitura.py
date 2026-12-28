@@ -80,6 +80,19 @@ def test_prazo_por_extenso_e_na_ordem_inversa(monkeypatch, clausula):
     assert F.vigencia_por_vir(t, "2026")["estimado"]
 
 
+@pytest.mark.parametrize("extenso,dias", [
+    ("trinta", 30), ("quarenta e cinco", 45), ("sessenta", 60), ("noventa", 90), ("cento e vinte", 120), ("cento e oitenta", 180),  # controles
+    ("vinte", 20), ("setenta e cinco", 75), ("duzentos e quarenta", 240), ("trezentos e sessenta", 360),
+    ("trezentos e sessenta e cinco", 365)])
+def test_prazo_todo_por_extenso_vale_ate_o_ultimo_dia(monkeypatch, extenso, dias):
+    t = f"LEI Nº 9, DE 1º DE JANEIRO DE 2026\nArt. 1º A.\nArt. 2º Esta Lei entra em vigor {extenso} dias depois de publicada."
+    fim = datetime.date(2026, 1, 1) + datetime.timedelta(days=dias)
+    em(monkeypatch, *fim.timetuple()[:3])
+    assert F.vigencia_por_vir(t, "2026")
+    em(monkeypatch, *(fim + datetime.timedelta(days=11)).timetuple()[:3])
+    assert F.vigencia_por_vir(t, "2026") is None
+
+
 def test_prazo_se_conta_da_publicacao_quando_a_pagina_a_informa(monkeypatch):
     em(monkeypatch, 2027, 1, 20)
     t = "LEI Nº 9, DE 1º DE DEZEMBRO DE 2026\n\nArt. 1º A.\n\nArt. 2º Esta Lei entra em vigor após 30 dias de sua publicação.\n\n"

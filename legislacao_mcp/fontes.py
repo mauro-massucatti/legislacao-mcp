@@ -383,10 +383,11 @@ def hoje() -> datetime.date:
 _MESES = {m: i for i, m in enumerate("janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro".split(), 1)}
 _MESES["marco"] = 3
 _DATA_ESCRITA = re.compile(rf"(?i)(\d{{1,2}})\s?[º°o]?\s*(?:de\s+({'|'.join(_MESES)})\s+de\s+|[/.](\d{{1,2}})[/.])(\d{{4}})")
-_POR_EXTENSO = {"onze": 11, "doze": 12, "quinze": 15, "dezoito": 18, "vinte": 20, "trinta": 30, "quarenta": 40, "sessenta": 60, "noventa": 90,
-                "cem": 100, "cento": 100, "duzentos": 200, "trezentos": 300} | {
-    x: i for i, x in enumerate("um dois três quatro cinco seis sete oito nove dez".split(), 1)} | {
-    x: i for i, x in enumerate("primeiro segundo terceiro quarto quinto sexto sétimo oitavo nono décimo".split(), 1)}
+_POR_EXTENSO = {"primeiro": 1, "segundo": 2, "terceiro": 3, "quarto": 4, "quinto": 5, "sexto": 6, "sétimo": 7, "oitavo": 8, "nono": 9,
+                "décimo": 10, "catorze": 14, "cem": 100, "cento": 100, "duzentos": 200, "trezentos": 300, "quatrocentos": 400} | {
+    x: i for i, x in enumerate("um dois três quatro cinco seis sete oito nove dez onze doze treze quatorze quinze dezesseis dezessete "
+                               "dezoito dezenove".split(), 1)} | {
+    x: 10 * i for i, x in enumerate("vinte trinta quarenta cinquenta sessenta setenta oitenta noventa".split(), 2)}
 _PRAZO = re.compile(r"(?i)(\d+|\b(?:[a-zê]+ e ){0,2}[a-zêé]+)\s*(?:\([^()]*\)\s*)?(dias|m[êe]s(?:es)?|anos?)\b")
 
 
