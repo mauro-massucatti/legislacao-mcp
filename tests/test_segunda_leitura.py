@@ -1,5 +1,6 @@
 """Segunda leitura independente das correções, 28/12/2026: cada caso falhava no código anterior, salvo os marcados como
 controle. O HTML é mínimo, no formato em que o Planalto escreve; os textos são inventados."""
+import datetime
 import json
 import time
 
@@ -128,8 +129,10 @@ def test_faixa_dentro_de_transcricao_nao_e_da_propria_lei():
 
 @pytest.mark.parametrize("titulo", ["ATO DAS DISPOSIÇÕES CONSTITUCIONAIS TRANSITÓRIAS", "ANEXO"])
 def test_parte_nova_sem_art_2_proprio(titulo):
-    h = f"<p>Art. 1º A.</p><p>Art. 2º B.</p><p>{titulo}</p><p>Art. 1º C.</p><p>Arts. 2º a 3º (Revogados)</p><p>Art. 4º D.</p>"
-    assert len(F.partes(L(h))) == 2
+    """Sem linha que valha por art. 2º na parte nova: antes, a faixa "Arts. 2º a 3º" do exemplo já satisfazia a regra geral."""
+    h = f"<p>Art. 1º A.</p><p>Art. 2º B.</p><p>{titulo}</p><p>Art. 1º C.</p>" + ("<p>Art. 3º D.</p>" if titulo != "ANEXO" else "")
+    assert [bloco(h, "1"), F.localizar_artigo(L(h), "1", "anexo")["texto"]] == ["Art. 1º A.", "Art. 1º C."]
+    assert bloco(h, "2") == "Art. 2º B." and len(F.partes(L(h.replace(titulo, "Seção I")))) == 1
 
 
 async def test_ultimo_artigo_nao_traz_assinatura_nem_anexo(monkeypatch):
@@ -213,7 +216,7 @@ def test_dispositivo_ja_riscado_nao_gera_alarme():
     h = "<p><s>Art. 392. A.</s> (Revogado pela Lei nº 15.040, de 2024)</p><p><s>Parágrafo único. B.</s></p>"
     lei = vide("Lei nº 15.040 de 09/12/2024", "09/12/2024", ("Art. 392, caput", "Revogação"), ("Art. 392, Parágrafo Único", "Revogação"))
     assert faltam(h, lei) == []
-    assert faltam(h.replace("<s>Par", "Par").replace("B.</s>", "Texto que segue."), lei) == ["Lei nº 15.040"]
+    assert faltam(h.replace("<s>Par", "Par").replace("B.</s>", "B."), lei) == ["Lei nº 15.040"]          # as mesmas palavras, sem o risco
 
 
 async def test_mudanca_depois_do_trigesimo_dispositivo(monkeypatch):
@@ -224,6 +227,12 @@ async def test_mudanca_depois_do_trigesimo_dispositivo(monkeypatch):
 
 
 # ---------------- resposta ----------------
+
+@pytest.fixture(autouse=True)
+def relogio(monkeypatch):
+    """O corte de dois anos do cruzamento depende do dia: sem isto, estes testes venceriam em 2029."""
+    monkeypatch.setattr(F, "hoje", lambda: datetime.date(2026, 12, 28))
+
 
 async def resposta(monkeypatch, texto, artigo, ficha=None, **k):
     async def _texto(*x):
@@ -253,6 +262,8 @@ async def test_corte_do_texto_nao_muda_os_avisos_nem_parte_a_marca(monkeypatch):
     lei = vide("Lei nº 15.371 de 31/03/2026", "31/03/2026", ("Art. 1, caput", "Alteração"))
     r = await resposta(monkeypatch, t, "1", {"vides": {"vide": [lei]}})
     assert "aviso_vigencia" in r and "aviso_alteracao_nao_incorporada" not in r
+    sem_nota = await resposta(monkeypatch, t.replace("(Redação dada pela Lei nº 15.371, de 2026) ", ""), "1", {"vides": {"vide": [lei]}})
+    assert "aviso_alteracao_nao_incorporada" in sem_nota
     assert r["texto"].count("[[") == r["texto"].count("]]") and "cortado" in r["texto"]
 
 

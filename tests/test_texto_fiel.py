@@ -94,8 +94,10 @@ def test_aspa_que_o_planalto_nao_fecha_nao_esconde_artigo():
     """Lei 6.404/1976, art. 124: aspa aberta e nunca fechada; os artigos seguintes são da própria lei."""
     t = "Art. 1º A.\nArt. 2º B.\n\"§ 1º Aspa aberta.\nArt. 3º C.\nArt. 4º D.\" (NR)\nArt. 5º E."
     for texto in (t, t.replace('" (NR)', "")):                          # fecha tarde, e nunca fecha
-        for n, letra in (("2", "B"), ("3", "C"), ("4", "D"), ("5", "E")):
-            assert letra in F.extrair_artigo(texto, n)
+        # o bloco inteiro: "B" está também em "Aspa aBerta" e nada diria do recorte
+        fim = '" (NR)' if '" (NR)' in texto else ""
+        assert [F.extrair_artigo(texto, n) for n in "2345"] == [
+            'Art. 2º B.\n"§ 1º Aspa aberta.', "Art. 3º C.", "Art. 4º D." + fim, "Art. 5º E."]
 
 
 def test_ultimo_artigo_nao_traz_os_anexos():
