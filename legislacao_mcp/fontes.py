@@ -31,6 +31,7 @@ SENADO = "https://legis.senado.leg.br/dadosabertos"
 PLANALTO = "https://www.planalto.gov.br/ccivil_03"
 CACHE = Path(os.environ.get("LEGISLACAO_CACHE", "~/Library/Caches/legislacao-mcp")).expanduser()
 VALIDADE_TEXTO_S = 3 * 24 * 3600
+VERSAO_CACHE = "v2"     # o que se guarda é o texto já limpo: mudou a limpeza, muda a versão (28/12/2026)
 # O Planalto deixa pendurada a conexão de quem se apresenta como "curl/..." ou "python-httpx/..." (conferido em
 # 10/12/2026: sem resposta em 20 s); com este cabeçalho, que identifica a ferramenta, responde 200 em 1,4 s.
 UA = "Mozilla/5.0 (Macintosh) legislacao-mcp/0.1 (Massucatti e Advogados)"
@@ -138,7 +139,54 @@ def alteracoes(det: dict, artigo: str | None = None) -> list[dict]:
             "efeito": v.get("comentario"),
             "dispositivos": [f"{(i.get('dispositivo') or '').strip()} ({i.get('comentario')})" for i in itens][:30],
         })
+        if len(itens) > 30:
+            saida[-1]["dispositivos_omitidos"] = len(itens) - 30
     return saida
+
+
+def numero_do_artigo(artigo: str) -> str:
+    """'art. 1.052-A' vira '1052-A'. Parágrafo, inciso ou ADCT junto do número é erro com instrução: antes, "50, § 1º"
+    respondia que o artigo não existia, e no Senado virava "501"."""
+    n = _rotulo(artigo)
+    if re.fullmatch(r"\d+(?:-?[A-Z]{1,2})?", n):
+        return re.sub(r"^(\d+)-?([A-Z]+)$", r"\1-\2", n)
+    if re.search(r"(?i)adct|transit", str(artigo)):
+        raise ErroLegislacao(f"Para '{artigo}', informe só o número em 'artigo', norma='constituição' e parte='anexo' (o ADCT).")
+    raise ErroLegislacao(f"Não reconheci o artigo '{artigo}'. Informe só o número ('50', '1.033', '1.052-A'): parágrafos, "
+                         "incisos e alíneas vêm no texto do artigo.")
+
+
+_MUDA_TEXTO = re.compile(r"\((?:Alteração|Acréscimo|Revogação|Revogação de Parte do Texto|Supressão|Renumeração)\)$")
+
+
+def _data(s: str | None) -> tuple[int, int, int]:
+    m = re.fullmatch(r"(\d\d)/(\d\d)/(\d{4})", s or "")
+    return (int(m[3]), int(m[2]), int(m[1])) if m else (0, 0, 0)
+
+
+def nao_incorporadas(alt: list[dict], bloco: str, desde_ano: int) -> list[dict]:
+    """Normas que, para o Senado, mudaram o texto do artigo e que o Planalto não cita nele, salvo se o mesmo
+    dispositivo já traz norma posterior: vigência futura ou compilação atrasada (CLT, art. 392, e a Lei 15.371/2026, em 28/12/2026)."""
+    def citada(a: dict) -> bool:
+        m = re.search(r"nº ([\d.]+)", a["norma"] or "")
+        return bool(m) and re.search(rf"(?<![\d.]){m[1].replace('.', '[.]?')}(?![\d])", bloco) is not None
+    def alvos(a: dict) -> list[str]:
+        return [d.rpartition(" (")[0].strip() for d in a["dispositivos"]]
+    citadas = [(_data(a["data"]), alvos(a)) for a in alt if citada(a)]
+
+    def superada(a: dict) -> bool:
+        depois = [x for quando, xs in citadas if quando > _data(a["data"]) for x in xs]
+        return all(any(x.startswith(y) or y.startswith(x) for y in depois) for x in alvos(a))
+    return [a for a in alt if _data(a["data"])[0] >= desde_ano and not citada(a)
+            and re.match(r"(?:Lei|Decreto|Medida|Emenda)", a["norma"] or "")
+            and any(_MUDA_TEXTO.search(d) for d in a["dispositivos"])
+            and not superada(a)]
+
+
+def revogacao_da_norma(alt: list[dict]) -> str | None:
+    """"Lei nº 14.133 de 01/04/2021", se o Senado registra a revogação da norma no todo."""
+    return next((a["norma"] for a in reversed(alt) if re.search(r"(?i)revogação.*norma no todo", a["efeito"] or "")
+                 and "provis" not in (a["efeito"] or "").lower()), None)
 
 
 # ---------------- Planalto ----------------
@@ -236,7 +284,7 @@ def enderecos_no_indice(indice_html: str, pasta: str, numero: str) -> list[str]:
 
 def _caminho_cache(chave: str, ext: str) -> Path:
     CACHE.mkdir(parents=True, exist_ok=True)
-    return CACHE / (hashlib.sha1(chave.encode()).hexdigest()[:16] + ext)
+    return CACHE / (hashlib.sha1(f"{VERSAO_CACHE}:{chave}".encode()).hexdigest()[:16] + ext)
 
 
 class _SemTempo(Exception):
@@ -364,7 +412,17 @@ async def texto_planalto(tipo: str, numero: str, ano: str) -> tuple[str, str]:
     raise ErroLegislacao(f"Não achei o texto de {tipo} {numero}/{ano} no Planalto pelos padrões conhecidos.")
 
 
+def data_da_consulta(tipo: str, numero: str, ano: str) -> str | None:
+    """Dia em que o texto guardado foi baixado do Planalto (AAAA-MM-DD): pode ter até três dias."""
+    txt = _caminho_cache(f"{tipo}:{numero}:{ano}", ".txt")
+    return time.strftime("%Y-%m-%d", time.localtime(txt.stat().st_mtime)) if txt.exists() else None
+
+
 def _decodificar(b: bytes) -> str:
+    try:
+        return b.decode("utf-8-sig")        # página acentuada em outra codificação nunca é UTF-8 válido por acaso
+    except UnicodeDecodeError:
+        pass
     cabeca = b[:3000].decode("ascii", "ignore").lower()
     m = re.search(r"charset=([\w-]+)", cabeca)
     cod = (m.group(1) if m else "windows-1252").replace("iso-8859-1", "windows-1252")
@@ -505,36 +563,167 @@ def extrair_artigo(texto: str, artigo: str) -> str | None:
     return r["texto"] if r else None
 
 
+# "Art." ou "ART." em começo de linha abre artigo; "art." minúsculo é remissão. O Planalto também escreve "Art . 2º",
+# "Art 3º", "Art. . 154", "Art..87" e risca só o número ("Art. [[...: 115"). O travessão do estilo antigo
+# ("Art. 13 - A Carteira...") tem espaço depois do hífen e não é letra de artigo acrescido.
+_M = r"(?:\[\[texto anterior ou revogado: )?"
+_ORDINAL = r"(?:\s?(?:º|°|o(?![a-zà-ÿ])))?"
+_ABRE_ARTIGO = re.compile(rf"(?m)^{_M}[ ]*(?:Art|ART|rt(?=\. \d))[ .]*{_M}(?<=[ .])(\d{{1,3}}(?:\.\d{{3}})+|\d+){_ORDINAL}"
+                          r"(?:\s?[-‐‑–]([A-Z]{1,2})(?![A-Za-zà-ÿ]))?")
+_FAIXA = re.compile(rf"(?m)^{_M}[ ]*(?:Art|ART)s?[ .]*(\d[\d.]*){_ORDINAL}\.?\s*(a|e)\s+(?:art\.\s*)?(\d[\d.]*){_ORDINAL}"
+                    rf"[\s.\-–]*(?:\]\])?\s*{_M}\(?\s*(?i:revogad|vetad|suprimid)[^\n]*")
+_PARTIDO = re.compile(r" (\d{1,2})(?=\s?[.\-–º])")
+_ABRE_ASPA = re.compile(rf"^{_M}\s*[“\"]")
+_FECHA_ASPA = re.compile(r"[”\"]\s*(?:\]\])?[\s.;,]*(?:\(\s*NR\s*\))?[\s.;,]*(?:\]\])?(?:\s*\([^()]*\))*[\s.;]*$")
+
+
+def _numero_inteiro(n: str) -> int:
+    return int(n.replace(".", "") or 0)
+
+
+def _abertura_de_artigos(texto: str) -> list[dict]:
+    """Cada linha que abre artigo: posição, rótulo ("1052-A") e se está dentro de transcrição entre aspas, isto é,
+    se é artigo de outra lei, citado por lei que a altera ('passa a vigorar com a seguinte redação: “Art. ...” (NR)')."""
+    citado_ate = []
+    aberta: int | None = None
+    for m in re.finditer(r"(?m)^[^\n]*$", texto):
+        linha = m.group(0)
+        if aberta is None and _ABRE_ASPA.match(linha):
+            aberta = m.start()
+            if _FECHA_ASPA.search(linha[_ABRE_ASPA.match(linha).end():]):
+                aberta = None
+        elif aberta is not None and _FECHA_ASPA.search(linha):
+            citado_ate.append((aberta, m.end()))
+            aberta = None
+    saida, i = [], 0
+    for m in _ABRE_ARTIGO.finditer(texto):
+        if texto[m.end():m.end() + 2].lstrip(" ").startswith(","):          # "Art. 1º, art. 2º e..." é remissão
+            continue
+        while i < len(citado_ate) and citado_ate[i][1] < m.start():
+            i += 1
+        aspa = i if i < len(citado_ate) and citado_ate[i][0] <= m.start() else None
+        numero = m.group(1).replace(".", "")
+        partido = _PARTIDO.match(texto, m.end())                            # "Art. 5 7. (VETADO)" depois do 56
+        if partido and saida and int(numero + partido.group(1)) == saida[-1]["n"] + 1:
+            numero += partido.group(1)
+        saida.append({"pos": m.start(), "n": int(numero), "rotulo": numero + (f"-{m.group(2)}" if m.group(2) else ""),
+                      "aspa": aspa, "citado": False})
+    _marcar_citados(saida)
+    return saida
+
+
+def _marcar_citados(abre: list[dict]) -> None:
+    """Artigo de outra lei transcrito no meio desta. Dois sinais: estar entre aspas, ou saltar na numeração e ela
+    depois voltar ao ponto (174, 341, 342, 175). A aspa sozinha não basta, porque o Planalto esquece de fechá-las
+    (Lei 6.404/1976, art. 124): se a numeração segue contínua por dentro e depois dela, o artigo é da própria lei."""
+    ultimo, i = 0, 0
+    while i < len(abre):
+        a = abre[i]
+        fim = i + 1
+        if a["aspa"] is not None:
+            while fim < len(abre) and abre[fim]["aspa"] == a["aspa"]:
+                fim += 1
+            depois = abre[fim]["n"] if fim < len(abre) else None
+            segue = a["n"] in (ultimo, ultimo + 1)
+            if (not segue) if depois is None else (depois == 1 or ultimo <= depois <= ultimo + (1 if segue else 3)):
+                for x in abre[i:fim]:
+                    x["citado"] = True
+                i = fim
+                continue
+        if ultimo and a["n"] not in (ultimo, ultimo + 1) and a["rotulo"] != "1":
+            for j in range(i + 1, len(abre)):
+                if abre[j]["rotulo"] == "1" and abre[j]["aspa"] is None:       # recomeço: outra parte do texto
+                    break
+                if abre[j]["n"] == ultimo + 1 and abre[j]["aspa"] is None:
+                    for x in abre[i:j]:
+                        x["citado"] = True
+                    break
+            if a["citado"]:
+                i = j
+                continue
+        ultimo = a["n"]
+        i += 1
+
+
+def _rotulo(artigo: str) -> str:
+    n = re.sub(r"(?i)^\s*art(?:igo)?\b\.?", "", str(artigo)).replace("º", "").replace("°", "")
+    n = re.sub(r"[‐‑–]", "-", re.sub(r"[\s.]", "", n)).upper()
+    return re.sub(r"^(\d+)O(?=$|-)", r"\1", n)                              # "5o", "5o-A"
+
+
+_ASSINATURA = re.compile(r"(?m)^(?:Bras[ií]lia|Rio de Janeiro)\b[^\n\d]{0,20}\d{1,2}[^\n\d]{0,25}\d{4}\b")
+LIMITE_ULTIMO_ARTIGO = 15000
+
+
+def _sem_encerramento(bloco: str) -> str:
+    """Depois do último artigo vêm a assinatura e, às vezes, anexos e tabelas longos, que não são texto dele."""
+    m = _ASSINATURA.search(bloco)
+    if m and m.start() > 0 and len(bloco) - m.start() > 1000:
+        return bloco[:m.start()].strip()
+    if len(bloco) > LIMITE_ULTIMO_ARTIGO:
+        return bloco[:LIMITE_ULTIMO_ARTIGO] + ("\n[... cortado: é o último artigo e o que segue no Planalto inclui "
+                                               "anexos; confira na fonte]")
+    return bloco
+
+
+def _ocorrencias(texto: str, artigo: str) -> tuple[list[str], list[str]]:
+    """(blocos do próprio texto, blocos citados de outra lei) para o artigo. Redações sucessivas do mesmo artigo,
+    uma logo depois da outra, formam um bloco só; o bloco vai até o próximo artigo do próprio texto."""
+    n = _rotulo(artigo)
+    abre = _abertura_de_artigos(texto)
+    limites = [m.start() for m in _FAIXA.finditer(texto)]
+    proprios, citados, anterior = [], [], None
+    for i, a in enumerate(abre):
+        chave = (a["rotulo"], a["citado"])
+        if not a["citado"]:
+            repetido, anterior = anterior == a["rotulo"], a["rotulo"]
+        else:
+            repetido = i > 0 and chave == (abre[i - 1]["rotulo"], abre[i - 1]["citado"])
+        if a["rotulo"] != n or repetido:
+            continue
+        fim = next((x["pos"] for x in abre[i + 1:] if x["rotulo"] != n and (a["citado"] or not x["citado"])), len(texto))
+        fim = min([fim] + [p for p in limites if p > a["pos"]])
+        bloco = texto[a["pos"]:fim].strip()
+        (citados if a["citado"] else proprios).append(_sem_encerramento(bloco) if fim == len(texto) else bloco)
+    return proprios, citados
+
+
 def _extrair_bloco(texto: str, artigo: str) -> str | None:
-    n = artigo.lower().replace("art.", "").replace("art", "").replace("º", "").replace("°", "").strip()
-    n = re.sub(r"[\s.]", "", n)
-    base_num, _, letra = n.upper().partition("-")
-    if base_num.isdigit() and len(base_num) > 3:            # 1033 casa "1033" e "1.033"
-        num = rf"{base_num[:-3]}\.?{base_num[-3:]}"
-    else:
-        num = re.escape(base_num)
-    # Ordinal antes da letra, como no Planalto: "Art. 4 o -A.", "Art. 1º-A", "Art. 1.052-A". O travessão do
-    # estilo antigo ("Art. 13 - A Carteira...") tem espaço depois do hífen e não é letra de artigo acrescido.
-    ordinal = r"(?:\s?(?:º|°|o(?![a-zà-ÿ])))?"
-    sufixo = rf"\s?-{re.escape(letra)}(?![a-zà-ÿ])" if letra else r"(?!\s?-[A-Z](?![a-zà-ÿ]))"
-    # Só "Art." ou "ART." abrem artigo; "art." minúsculo é remissão dentro do texto
-    inicio = re.compile(rf"(?m)^(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*{num}(?!\d){ordinal}{sufixo}\.?")
-    proximo = re.compile(r"(?m)^(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*\d+")
-    m = inicio.search(texto)
-    if not m:
+    proprios, _ = _ocorrencias(texto, artigo)
+    if proprios:
+        return proprios[0]
+    n = _rotulo(artigo)
+    if n.isdigit():                                     # "Arts. 52 a 58 (Revogados pelo Decreto-lei nº 406, de 1968)"
+        for m in _FAIXA.finditer(texto):
+            ini, fim = _numero_inteiro(m.group(1)), _numero_inteiro(m.group(3))
+            if int(n) in (ini, fim) or (m.group(2) == "a" and ini < int(n) < fim):
+                return m.group(0).strip()
+    return None
+
+
+def artigo_so_transcrito(texto: str, artigo: str) -> str | None:
+    """O trecho, quando o número só aparece como artigo de outra lei, transcrito pela lei que a altera."""
+    proprios, citados = _ocorrencias(texto, artigo)
+    if proprios:
         return None
-    resto = texto[m.end():]
-    fim = None
-    for p in proximo.finditer(resto):
-        trecho_num = re.match(r".*?(?:Art|ART)\.\s*([\d.]+)\s?(?:º|°|o(?![a-zà-ÿ]))?(?:\s?-([A-Z])(?![a-zà-ÿ]))?",
-                              resto[p.start():p.end() + 12])
-        rotulo = (trecho_num.group(1).replace(".", "") + (f"-{trecho_num.group(2)}" if trecho_num.group(2) else "")
-                  if trecho_num else "")
-        if rotulo.upper() != n.upper():
-            fim = p.start()
-            break
-    bloco = texto[m.start(): m.end() + (fim if fim is not None else min(len(resto), 15000))]
-    return bloco.strip()
+    if citados:
+        return citados[0]
+    n = _rotulo(artigo)                                  # a linha que já começa pela aspa: “Art. 50. ...
+    for m in re.finditer(r"(?m)^[ ]*[“\"]\s*Art[ .]*(\d[\d.]*)(?:\s?[º°o])?(?:\s?[-‐‑–]([A-Z]{1,2})\b)?[^\n]*", texto):
+        if m.group(1).replace(".", "") + (f"-{m.group(2)}" if m.group(2) else "") == n:
+            return m.group(0).strip()
+    return None
+
+
+_SITUACAO = re.compile(r"(?i)(?:^|[(\s])((?:revogad[oa]|convertid[oa])\s+(?:pel[oa]|n[oa])\s+[^()\n]{5,90})")
+
+
+def situacao_no_topo(texto: str) -> str | None:
+    """O aviso do Planalto antes do art. 1º sobre a norma inteira: "Revogado pela Lei nº 14.133, de 2021"."""
+    m = _ABRE_ARTIGO.search(texto)
+    topo = re.sub(r"\[\[.*?\]\]", " ", texto[:min(m.start() if m else 5000, 5000)])
+    achado = _SITUACAO.search(topo)
+    return achado.group(1).strip() if achado else None
 
 
 # ---------------- Partes do texto (ato de aprovação e corpo anexo) ----------------
@@ -543,26 +732,20 @@ def _extrair_bloco(texto: str, artigo: str) -> str | None:
 # e a do corpo anexo (Art. 1º ... Art. 922). A Constituição reinicia no ADCT. Conferido em 10/12/2026:
 # Código Penal, CPP, LINDB, Código Civil, CPC, CTN e Lei 6.404/1976 têm uma numeração só.
 
-_CABECALHO_ART = re.compile(r"(?m)^(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*(\d[\d.]*)\s*(?:º|°|o(?![a-z]))?\.?")
 # linha que encerra o ato e abre o corpo anexo: a nota de publicação do Planalto ou um título curto
 # (o Planalto às vezes escreve o título do anexo em caixa mista: "Anexo I", "Regulamento do ...")
 _MARCO = re.compile(r"(?im)^(?:Este texto não substitui o publicado[^\n]*"
                     r"|(?:ANEXO|CONSOLIDAÇÃO|REGULAMENTO|REGIMENTO|CÓDIGO|ESTATUTO|ATO DAS DISPOSIÇÕES)\b[^\n]{0,200})$")
-_COM_LETRA = re.compile(r"(?:\[\[texto anterior ou revogado: )?\s*(?:Art|ART)\.\s*1\s?(?:º|°|o(?![a-z]))?\s?-[A-Z](?![a-zà-ÿ])")
 _NOTA_PUBLICACAO = re.compile(r"(?i)^Este texto não substitui")
 _APROVACAO = re.compile(r"(?i)\b(?:ficam?\s+(?:aprovad|promulgad)[oa]s?|aprova\s+(?:o|a|os|as)\b|promulga\b"
                         r"|na\s+forma\s+do\s+texto\s+(?:anexo|apenso))")
 _ADCT = re.compile(r"(?i)^ATO DAS DISPOSIÇÕES CONSTITUCIONAIS TRANSITÓRIAS")
 
 
-def _cabecalhos(texto: str) -> list[tuple[int, int]]:
-    """(posição, número) de cada linha que abre artigo; remissão em lista ("Art. 1º, art. 2º e...") não conta."""
-    saida = []
-    for m in _CABECALHO_ART.finditer(texto):
-        if texto[m.end():m.end() + 2].lstrip(" ").startswith(","):
-            continue
-        saida.append((m.start(), int(m.group(1).replace(".", "") or 0)))
-    return saida
+def _cabecalhos(texto: str) -> list[tuple[int, int, bool]]:
+    """(posição, número, tem letra) de cada linha que abre artigo do próprio texto, fora de transcrição."""
+    return [(a["pos"], int(a["rotulo"].partition("-")[0]), "-" in a["rotulo"])
+            for a in _abertura_de_artigos(texto) if not a["citado"]]
 
 
 def partes(texto: str) -> list[dict]:
@@ -572,9 +755,8 @@ def partes(texto: str) -> list[dict]:
     cabs = _cabecalhos(texto)
     cortes: list[tuple[int, str]] = []
     maior, anterior = 0, 0
-    for i, (pos, num) in enumerate(cabs):
-        if num == 1 and maior >= 1 and any(n == 2 for _, n in cabs[i + 1:i + 25]) and \
-                not _COM_LETRA.match(texto, pos):
+    for i, (pos, num, com_letra) in enumerate(cabs):
+        if num == 1 and maior >= 1 and any(n == 2 for _, n, _ in cabs[i + 1:i + 25]) and not com_letra:
             marcos = list(_MARCO.finditer(texto, anterior, pos))
             if marcos:
                 titulos = [m.group(0).strip() for m in marcos if not _NOTA_PUBLICACAO.match(m.group(0))]
@@ -587,7 +769,7 @@ def partes(texto: str) -> list[dict]:
         anterior = pos
     saida, ini, rotulo = [], 0, "texto do ato"
     for corte, titulo in cortes + [(len(texto), "")]:
-        n = sum(1 for p, _ in cabs if ini <= p < corte)
+        n = sum(1 for p, _, _ in cabs if ini <= p < corte)
         saida.append({"inicio": ini, "fim": corte, "rotulo": rotulo, "artigos": n})
         ini, rotulo = corte, titulo
     return saida
