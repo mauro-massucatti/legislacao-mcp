@@ -212,6 +212,8 @@ def candidatos(tipo: str, numero: str, ano: str) -> list[str]:
         if 2000 <= a <= 2003:
             bases += [f"leis/{a}/l{n}", f"leis/{a}/l{pontuado}"]
         bases.append(f"leis/l{n}")
+        if a < 2004:                                                # Lei 8.666/1993: só existe leis/l8666cons.htm
+            return _com_sufixos(bases) + [f"{PLANALTO}/leis/l{n}cons.htm"]
     elif tipo == "lc":
         bases.append(f"leis/lcp/lcp{n}")
     elif tipo == "decreto-lei":

@@ -82,6 +82,25 @@ respondeu de forma estável", e não "não achei".
 são achados, e o art. 4º não arrasta mais o 4º-A junto; o travessão antigo
 (`Art. 13 - A Carteira...`, CLT) não vira letra.
 
+**Texto riscado.** Tudo o que a página mostra riscado (por `<strike>`, `<s>`,
+`<del>` ou por estilo, como na LC 123/2006 e na LC 214/2025) sai entre
+`[[texto anterior ou revogado: ...]]`, linha a linha.
+
+**Artigo de outra lei.** Lei que altera outra transcreve artigos dela. O número
+que só aparece na transcrição vira erro, com o trecho em `trecho_de_outra_lei`;
+o reconhecimento usa as aspas e a volta da numeração, e é heurístico.
+
+**Avisos na resposta.** `consultado_em` é o dia em que a página foi baixada (o
+texto fica guardado até 3 dias). `aviso_norma`: norma revogada por inteiro ou MP
+convertida. `aviso_alteracao_nao_incorporada`: o Senado registra, nos dois
+últimos anos ou no atual, mudança no artigo que o Planalto ainda não mostra (vigência
+futura ou atraso). `aviso_vigencia`: há nota de vigência ou de produção de
+efeitos. A falta de aviso não prova que nada mudou.
+
+**Limites.** `Art. (Revogado...)` sem número na página (Lei 11.196/2005, arts.
+84 a 87) dá "não localizei"; o título da seção seguinte pode vir no fim do
+artigo; o Senado não é consultado para a Constituição.
+
 ## Histórico legislativo (`legislacao_historico`)
 
 Entrada: a lei (`Lei 13.874/2019`, `LC 182/2021`, apelido como `lei da

@@ -163,7 +163,7 @@ def test_alteracao_que_o_planalto_ainda_nao_mostra():
 
 
 async def test_vigencia_no_artigo_avisa(monkeypatch):
-    _fonte(monkeypatch, f"Art. 1º {M}Antigo.]] Novo. (Redação dada pela Lei nº 9, de 2026) (Vigência)\nArt. 2º B.")
+    _fonte(monkeypatch, f"Art. 1º {M}Antigo.]] Novo. (Redação dada pela Lei nº 9, de 2026) (Vigência)\nArt. 2º Prorroga-se a vigência.")
     assert "aviso_vigencia" in json.loads(await S.legislacao_artigo(artigo="1", norma="Lei 2.000/2000"))
     assert "aviso_vigencia" not in json.loads(await S.legislacao_artigo(artigo="2", norma="Lei 2.000/2000"))
 
@@ -215,3 +215,7 @@ def test_mais_de_30_dispositivos_diz_quantos_ficaram_fora():
                                '<meta charset="iso-8859-1"><p>Constituição, sanção</p>'.encode("utf-8")])
 def test_acentos_com_declaracao_ausente_ou_errada(b):
     assert "Constituição, sanção" in F._decodificar(b)
+
+
+def test_lei_8666_so_existe_com_sufixo_cons():
+    assert F.candidatos("lei", "8666", "1993")[-1].endswith("/leis/l8666cons.htm")

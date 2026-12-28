@@ -170,7 +170,7 @@ async def legislacao_artigo(
             "O Senado registra mudança neste artigo que o texto do Planalto ainda não mostra: "
             + "; ".join(f"{x['norma']} ({', '.join(x['dispositivos'][:6])})" for x in fora)
             + ". Pode ser vigência futura ou compilação atrasada: leia a norma nova antes de citar.")
-    if re.search(r"(?i)\bvigência\b|produção de efeito", re.sub(r"\[\[.*?\]\]", "", bloco)):
+    if re.search(r"\bVigência\b|Produção de efeito", re.sub(r"\[\[.*?\]\]", "", bloco)):
         r["aviso_vigencia"] = ("Há nota de vigência ou de produção de efeitos no artigo: o Planalto risca a redação antiga "
                                "assim que a nova é publicada, ainda que esta só valha depois. Confira a data de início.")
     # campos novos só quando há o que dizer: as respostas das normas comuns ficam como eram
