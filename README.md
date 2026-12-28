@@ -51,7 +51,8 @@ principal é o anexo quando o ato tem até 15 artigos e diz "fica aprovado"; nos
 demais casos, o próprio ato (na Constituição, o texto permanente). Parâmetro
 `parte`: `principal` (padrão), `ato` ou `anexo`. Quando o número existe nas duas
 partes, a resposta traz `parte`, `mesmo_numero_em_outra_parte` e
-`aviso_numeracao`; nas normas com numeração única, a resposta não muda. Código
+`aviso_numeracao`; nas normas com numeração única, a resposta não muda, e pedir
+`anexo` dá erro em vez de devolver o artigo do próprio ato. Código
 Penal, CPP, LINDB, Código Civil, CPC, CTN e Lei 6.404/1976 têm numeração única
 (conferido em 10/12/2026).
 
@@ -82,13 +83,19 @@ respondeu de forma estável", e não "não achei".
 123) e a letra sem hífen, `Art. 22A.` (Lei 8.212/1991), são achados, e o artigo
 anterior não os arrasta junto; o travessão antigo (`Art. 13 - A Carteira...`,
 CLT) não vira letra. `Arts. 52 a 58 (Revogados...)`, com ou sem letras, responde
-por cada artigo da faixa. Pedido ambíguo (`5º II`, `1.2`) vira instrução.
+por cada artigo da faixa, e também `Art. 561. e Art. 562.` (CPP) e `Art. 144. a
+Art. 147.` (Lei 8.213/1991). Se o artigo existe sozinho e outra linha revoga a
+faixa que o inclui, vem `aviso_revogacao_em_conjunto`. Pedido ambíguo (`5º II`,
+`1.2`, `5º - CF`) vira instrução, inclusive `337O`: sem o hífen, a letra O se
+confunde com o ordinal, e o art. 337-O do Código Penal sairia como o 337.
 
 **Texto riscado.** Tudo o que a página mostra riscado (por `<strike>`, `<s>`,
 `<del>`, por estilo ou por classe) sai entre `[[texto anterior ou revogado:
 ...]]`, linha a linha. Trecho que a página esconde é omitido, com indicação no
-lugar. Quando o conector não sabe aplicar a regra de estilo ou há trecho
-escondido, a resposta traz `aviso_marcacao`.
+lugar. Quando o conector não sabe aplicar a regra de estilo, há trecho escondido
+ou a página usa folha de estilo externa que ele não leu, a resposta traz
+`aviso_marcacao`. As folhas que as páginas do Planalto usavam em 28/12/2026 foram
+lidas uma a uma, nenhuma risca nem esconde texto, e não geram o aviso.
 
 **Artigo de outra lei.** Lei que altera outra transcreve artigos dela. O número
 que só aparece na transcrição vira erro, com o trecho em `trecho_de_outra_lei`;
@@ -102,14 +109,23 @@ convertida; `aviso_mencao_no_topo`: o alto da página fala em revogação, mas d
 dispositivo. `aviso_alteracao_nao_incorporada`: o Senado registra, nos dois
 últimos anos ou no atual, mudança em um dispositivo do artigo cuja nota o
 Planalto ainda não traz naquele dispositivo (vigência futura ou atraso).
-`aviso_vigencia`: há nota de vigência ou de produção de efeitos. `aviso_anexo`:
+A nota de um parágrafo não vale para o inciso dele, e a redação com vigência
+futura não encobre a anterior.
+`aviso_vigencia`: há nota de vigência ou de produção de efeitos no artigo.
+`aviso_vigencia_da_norma`: a cláusula de vigência da própria norma, ou a nota do
+alto, traz data ou prazo que pode não ter chegado (MP 1.399/2026, art. 19; LC
+214/2025, art. 544); vai em todo artigo da norma, porque o conector não decide
+quais a cláusula alcança. `consultado_em` vazio quer dizer que o texto guardado
+mudou durante a leitura: repita. `aviso_anexo`:
 depois do último artigo há anexo, não reproduzido. Os avisos são calculados sobre
 o artigo inteiro, mesmo quando o texto exibido é cortado. A falta de aviso não
 prova que nada mudou.
 
 **Limites.** `Art. (Revogado...)` sem número na página (Lei 11.196/2005, arts.
 84 a 87) dá "não localizei"; o título da seção seguinte pode vir no fim do
-artigo; o Senado não é consultado para a Constituição.
+artigo; o Senado não é consultado para a Constituição, e às vezes responde lista
+vazia para lei que tem (a consulta se repete uma vez, e o erro diz que a resposta
+pode ter falhado); norma de artigo único se lê na fonte.
 
 ## Histórico legislativo (`legislacao_historico`)
 
