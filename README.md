@@ -5,6 +5,26 @@ alterações por dispositivo pelos dados abertos do Senado, e texto compilado
 pelo Planalto (com o trecho revogado marcado). Resolve o defeito do NotebookLM,
 que inventa redação de artigo, e o do normas.leg.br, parado em 2024 no Código Civil.
 
+## Fonte e aviso
+
+O texto dos artigos vem da versão compilada publicada pelo Planalto
+(planalto.gov.br). As alterações e o histórico vêm dos dados abertos do Senado
+e da Câmara. Este projeto não é oficial nem substitui o texto publicado no
+Diário Oficial: confira na fonte antes de usar.
+
+## Instalação
+
+Requer Python 3.12 ou mais novo e o [uv](https://docs.astral.sh/uv/). Na pasta
+do projeto clonado:
+
+    uv sync --locked
+    uv run legislacao-mcp    # servidor MCP por stdio
+
+No cliente MCP, registre o comando `uv` com os argumentos
+`run --directory /caminho/do/legislacao-mcp legislacao-mcp`.
+
+## Testes
+
     uv run pytest            # sem rede
     uv run pytest -m live    # contra as fontes reais
 
