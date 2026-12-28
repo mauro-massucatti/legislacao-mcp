@@ -93,8 +93,9 @@ def test_transcricao_sem_aspas_reconhecida_pela_numeracao():
 def test_aspa_que_o_planalto_nao_fecha_nao_esconde_artigo():
     """Lei 6.404/1976, art. 124: aspa aberta e nunca fechada; os artigos seguintes são da própria lei."""
     t = "Art. 1º A.\nArt. 2º B.\n\"§ 1º Aspa aberta.\nArt. 3º C.\nArt. 4º D.\" (NR)\nArt. 5º E."
-    for n, letra in (("2", "B"), ("3", "C"), ("4", "D"), ("5", "E")):
-        assert letra in F.extrair_artigo(t, n)
+    for texto in (t, t.replace('" (NR)', "")):                          # fecha tarde, e nunca fecha
+        for n, letra in (("2", "B"), ("3", "C"), ("4", "D"), ("5", "E")):
+            assert letra in F.extrair_artigo(texto, n)
 
 
 def test_ultimo_artigo_nao_traz_os_anexos():
@@ -160,7 +161,7 @@ def test_alteracao_que_o_planalto_ainda_nao_mostra():
     depois = ALT + [_vide("Lei nº 15.400 de 01/06/2026", "01/06/2026", "Art. 392, caput", "Alteração"),
                     _vide("Lei nº 15.401 de 02/06/2026", "02/06/2026", "Art. 392, § 1", "Alteração")]
     alt = F.alteracoes({"vides": {"vide": depois}}, "392")
-    assert F.nao_incorporadas(alt, "Art. 392. (Redação dada pela Lei nº 15.400, de 2026) (Lei nº 15.401, de 2026)", 2024) == []
+    assert F.nao_incorporadas(alt, "Art. 392. (Redação dada pela Lei nº 15.400, de 2026)\n§ 1º B. (Incluído pela Lei nº 15.401, de 2026)", 2024) == []
     assert len(F.nao_incorporadas(alt, "Art. 392. § 1º (Redação dada pela Lei nº 15.401, de 2026)", 2024)) == 2
 
 
@@ -232,6 +233,7 @@ def _amostra(nome):
 def test_amostra_lc_123_limite_antigo_todo_marcado():
     antiga, vigente = [x for x in _amostra("lcp123-art3-II.htm").split("\n") if x]
     assert antiga.startswith(M + "II - ") and "R$ 3.600.000,00" in antiga and antiga.endswith("]]")
+    assert antiga.count("[[") == antiga.count("]]") == 1                # uma marca só, da primeira à última palavra
     assert "[[" not in vigente and "R$ 4.800.000,00" in vigente
 
 
@@ -240,11 +242,14 @@ def test_amostra_cpc_1973_artigos_revogados_em_bloco():
     for n in ("1073", "1074", "1075", "1076", "1077"):
         bloco = F.extrair_artigo(t, n)
         assert bloco.startswith(M + "Art. 1." + n[1:]) and bloco.count("Art. 1.") == 1
+        assert not F._so_vigente(bloco).strip()                         # nada do artigo revogado fica fora da marca
+    assert [x[len(M):].split(" - ")[0] for x in F.extrair_artigo(t, "1074").split("\n")[1:] if x] == ["I", "II", "III", "IV"]
 
 
 def test_amostra_lgpd_57_com_numero_partido():
     t = _amostra("l13709-arts56a58.htm")
-    assert "(VETADO)" in F.extrair_artigo(t, "57")
+    assert F.extrair_artigo(t, "57").startswith("Art. 5 7. (VETADO).") and "Art. 58" not in F.extrair_artigo(t, "57")
+    assert F.extrair_artigo(t, "58") == "Art. 58. (VETADO)."
     assert F.extrair_artigo(t, "56") == "Art. 56. (VETADO)."
 
 
