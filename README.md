@@ -87,7 +87,15 @@ por cada artigo da faixa, e também `Art. 561. e Art. 562.` (CPP) e `Art. 144. a
 Art. 147.` (Lei 8.213/1991). Se o artigo existe sozinho e outra linha revoga a
 faixa que o inclui, vem `aviso_revogacao_em_conjunto`. Pedido ambíguo (`5º II`,
 `1.2`, `5º - CF`) vira instrução, inclusive `337O`: sem o hífen, a letra O se
-confunde com o ordinal, e o art. 337-O do Código Penal sairia como o 337.
+confunde com o ordinal, e o art. 337-O do Código Penal sairia como o 337. O
+ordinal solto do texto copiado da página (`4 o -A`) é aceito.
+
+**Apelidos.** Além de `código civil`, `cpc`, `clt`, `lei das sa` e outros, valem
+pelo nome exato `código penal` (`cp`), `código de processo penal` (`cpp`), `lei
+de recuperação judicial`, `estatuto da advocacia`, `lei do inquilinato`, `lei de
+propriedade industrial`, `lei de liberdade econômica`, `código comercial` (Lei
+556/1850) e `constituição federal`. `lrf` e `lei do mercado de capitais` servem a
+mais de uma lei, e o conector pede o número.
 
 **Texto riscado.** Tudo o que a página mostra riscado (por `<strike>`, `<s>`,
 `<del>`, por estilo ou por classe) sai entre `[[texto anterior ou revogado:
@@ -104,8 +112,9 @@ numeração, e é heurístico. Sem sinal suficiente, o artigo vem com
 `aviso_recorte`.
 
 **Avisos na resposta.** `consultado_em` é o dia em que a página foi baixada (o
-texto fica guardado até 3 dias). `aviso_norma`: norma revogada por inteiro ou MP
-convertida; `aviso_mencao_no_topo`: o alto da página fala em revogação, mas de um
+texto fica guardado até 3 dias). `aviso_norma`: norma revogada por inteiro, MP
+convertida, ou MP que perdeu a vigência ou foi rejeitada (MP 927/2020, MP
+1.045/2021); `aviso_mencao_no_topo`: o alto da página fala em revogação, mas de um
 dispositivo. `aviso_alteracao_nao_incorporada`: o Senado registra, nos dois
 últimos anos ou no atual, mudança em um dispositivo do artigo cuja nota o
 Planalto ainda não traz naquele dispositivo (vigência futura ou atraso).
@@ -115,7 +124,8 @@ futura não encobre a anterior.
 `aviso_vigencia_da_norma`: a cláusula de vigência da própria norma, ou a nota do
 alto, traz data ou prazo que pode não ter chegado (MP 1.399/2026, art. 19; LC
 214/2025, art. 544); vai em todo artigo da norma, porque o conector não decide
-quais a cláusula alcança. `consultado_em` vazio quer dizer que o texto guardado
+quais a cláusula alcança. Prazo contado da publicação é estimado com folga, e o
+aviso pode durar alguns dias além do fim; o dia é o de Brasília. `consultado_em` vazio quer dizer que o texto guardado
 mudou durante a leitura: repita. `aviso_anexo`:
 depois do último artigo há anexo, não reproduzido. Os avisos são calculados sobre
 o artigo inteiro, mesmo quando o texto exibido é cortado. A falta de aviso não
@@ -125,7 +135,11 @@ prova que nada mudou.
 84 a 87) dá "não localizei"; o título da seção seguinte pode vir no fim do
 artigo; o Senado não é consultado para a Constituição, e às vezes responde lista
 vazia para lei que tem (a consulta se repete uma vez, e o erro diz que a resposta
-pode ter falhado); norma de artigo único se lê na fonte.
+pode ter falhado); norma de artigo único se lê na fonte. O cruzamento com o
+Senado compara notas, não redações: a nota de um inciso pode encobrir mudança do
+caput feita pela mesma lei, e a data de vigência escrita na linha seguinte à nota
+não é ligada a ela. Vigência que depende de um acontecimento, e não de data, não
+gera aviso.
 
 ## Histórico legislativo (`legislacao_historico`)
 
