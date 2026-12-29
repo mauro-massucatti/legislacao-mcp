@@ -157,6 +157,7 @@ async def legislacao_artigo(
         t, n, a = _resolver(norma, tipo, numero, ano)
         url, texto = await F.texto_planalto(t, n, a)
         consultado = F.data_da_consulta(t, n, a, texto)         # antes de esperar o Senado: é a data deste texto
+        de_copia = F.DE_COPIA_GUARDADA.get()                    # idem: a marca é desta leitura
         achado = F.localizar_artigo(texto, numero_artigo, parte)
         bloco = achado["texto"] if achado else None
         alt, todas, revogada, encerrada = None, [], None, None
@@ -186,9 +187,16 @@ async def legislacao_artigo(
     elif mencao := F.mencao_de_revogacao_no_topo(texto):
         avisos["aviso_mencao_no_topo"] = (f"O alto da página traz '{mencao}'. Pode tratar só de um dispositivo, mas não se pôde "
                                           "excluir que seja a norma inteira. Confira na fonte.")
+    if consultado and de_copia:
+        dia, de_hoje = "/".join(reversed(consultado.split("-"))), consultado == time.strftime("%Y-%m-%d")
+        avisos["aviso_copia_guardada"] = (
+            f"Texto de cópia guardada neste computador: a página foi lida no Planalto em {dia}"
+            + (", hoje mais cedo," if de_hoje else "") + " e não foi relida nesta chamada. Ao citar, use a data da leitura"
+            + ("." if de_hoje else ", e não a de hoje."))
     if bloco is None:
-        # o que não se conferiu também se diz quando o artigo não aparece
-        resto = avisos | ({"alteracoes_no_artigo_segundo_o_senado": alt} if isinstance(alt, str) else {})
+        # o que não se conferiu também se diz quando o artigo não aparece, e de quando é o texto em que ele foi procurado
+        resto = ({"consultado_em": consultado} if consultado else {}) | avisos | (
+            {"alteracoes_no_artigo_segundo_o_senado": alt} if isinstance(alt, str) else {})
         if parte == "anexo" and len(F.partes(texto)) == 1:
             return _ok({"erro": f"O texto tem uma numeração só: não reconheci anexo com artigos próprios de onde tirar o art. {artigo}.",
                         "url": url, "dica": "Para o texto da própria norma, chame sem 'parte'.", **resto})
@@ -204,10 +212,6 @@ async def legislacao_artigo(
                     "dica": "Confira o número; artigos acrescidos usam letra (ex.: 1.052-A).", **resto})
     r = {"norma": f"{t} {n}/{a}".strip(), "artigo": artigo, "fonte": url, "consultado_em": consultado,
          "texto": _abreviar(bloco, texto.rstrip().endswith(bloco)), **avisos}
-    if consultado and F.DE_COPIA_GUARDADA.get():
-        dia = "/".join(reversed(consultado.split("-")))
-        r["aviso_copia_guardada"] = (f"Texto de cópia guardada neste computador: a página foi lida no Planalto em {dia} e não foi "
-                                     "relida nesta chamada. Ao citar, use essa data, e não a de hoje.")
     if F.OCULTO in bloco or F.marcacao_incerta(texto):
         r["aviso_marcacao"] = ("Não foi possível determinar a marcação de parte desta página (trecho oculto, regra de estilo que o "
                                "conector não interpreta ou folha de estilo externa que ele não leu). Confira na fonte, na tela, o que está riscado antes de citar.")
