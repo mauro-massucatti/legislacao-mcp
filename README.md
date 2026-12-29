@@ -111,8 +111,10 @@ o reconhecimento usa a frase que anuncia a alteração, as aspas e a volta da
 numeração, e é heurístico. Sem sinal suficiente, o artigo vem com
 `aviso_recorte`.
 
-**Avisos na resposta.** `consultado_em` é o dia em que a página foi baixada (o
-texto fica guardado até 3 dias). `aviso_norma`: norma revogada por inteiro, MP
+**Avisos na resposta.** `consultado_em` é o dia em que a página foi baixada do
+Planalto (o texto fica guardado até 3 dias). `aviso_copia_guardada`: o texto veio
+da cópia guardada, sem nova leitura da fonte nesta chamada; cite a data de
+`consultado_em`, não a de hoje. `aviso_norma`: norma revogada por inteiro, MP
 convertida, ou MP que perdeu a vigência ou foi rejeitada (MP 927/2020, MP
 1.045/2021); `aviso_mencao_no_topo`: o alto da página fala em revogação, mas de um
 dispositivo. `aviso_alteracao_nao_incorporada`: o Senado registra, nos dois

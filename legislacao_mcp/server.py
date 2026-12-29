@@ -150,7 +150,7 @@ async def legislacao_artigo(
     com_alteracoes: bool = True,
     parte: Annotated[Literal["principal", "ato", "anexo"], Field(description="Só para textos com duas numerações (CLT, decreto que aprova regulamento, Constituição e ADCT): 'principal' (padrão: na CLT, a Consolidação; no decreto, o regulamento anexo; na Constituição, o texto permanente), 'ato' (o decreto-lei ou decreto de aprovação; na Constituição, o texto permanente) ou 'anexo' (a Consolidação, o regulamento, o ADCT).")] = "principal",
 ) -> str:
-    """Redação de um artigo de lei federal pelo texto compilado do Planalto, com parágrafos, incisos e alíneas, e com o texto anterior ou revogado marcado entre [[ ]]; e, pelo Senado, as normas que alteraram aquele artigo. Use sempre que for citar ou interpretar um dispositivo: a redação vem da fonte oficial, não de memória. Na CLT o art. 2º é o da Consolidação, não o do Decreto-Lei 5.452/1943 que a aprovou; quando o mesmo número existe nas duas numerações, a resposta diz de qual parte veio e mostra a outra."""
+    """Redação de um artigo de lei federal pelo texto compilado do Planalto, com parágrafos, incisos e alíneas, e com o texto anterior ou revogado marcado entre [[ ]]; e, pelo Senado, as normas que alteraram aquele artigo. Use sempre que for citar ou interpretar um dispositivo: a redação vem da fonte oficial, não de memória. Na CLT o art. 2º é o da Consolidação, não o do Decreto-Lei 5.452/1943 que a aprovou; quando o mesmo número existe nas duas numerações, a resposta diz de qual parte veio e mostra a outra. consultado_em é o dia em que a página foi lida no Planalto, que pode ser anterior a hoje: quando há aviso_copia_guardada, não escreva que o texto foi consultado hoje."""
     try:
         artigo = str(artigo)
         numero_artigo = F.numero_do_artigo(artigo)
@@ -204,6 +204,10 @@ async def legislacao_artigo(
                     "dica": "Confira o número; artigos acrescidos usam letra (ex.: 1.052-A).", **resto})
     r = {"norma": f"{t} {n}/{a}".strip(), "artigo": artigo, "fonte": url, "consultado_em": consultado,
          "texto": _abreviar(bloco, texto.rstrip().endswith(bloco)), **avisos}
+    if consultado and F.DE_COPIA_GUARDADA.get():
+        dia = "/".join(reversed(consultado.split("-")))
+        r["aviso_copia_guardada"] = (f"Texto de cópia guardada neste computador: a página foi lida no Planalto em {dia} e não foi "
+                                     "relida nesta chamada. Ao citar, use essa data, e não a de hoje.")
     if F.OCULTO in bloco or F.marcacao_incerta(texto):
         r["aviso_marcacao"] = ("Não foi possível determinar a marcação de parte desta página (trecho oculto, regra de estilo que o "
                                "conector não interpreta ou folha de estilo externa que ele não leu). Confira na fonte, na tela, o que está riscado antes de citar.")

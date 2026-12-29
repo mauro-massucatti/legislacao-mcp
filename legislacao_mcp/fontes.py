@@ -16,6 +16,7 @@ import hashlib
 import asyncio
 import bisect
 import codecs
+import contextvars
 import datetime
 import json
 import logging
@@ -578,6 +579,10 @@ def _caminho_cache(chave: str, ext: str) -> Path:
     return CACHE / (hashlib.sha1(f"{VERSAO_CACHE}:{chave}".encode()).hexdigest()[:16] + ext)
 
 
+# Se o texto da última chamada de texto_planalto, nesta tarefa, veio do que estava guardado em vez de ser baixado.
+DE_COPIA_GUARDADA: contextvars.ContextVar[bool] = contextvars.ContextVar("de_copia_guardada", default=False)
+
+
 class _SemTempo(Exception):
     pass
 
@@ -649,11 +654,13 @@ async def texto_planalto(tipo: str, numero: str, ano: str) -> tuple[str, str]:
     meta = _caminho_cache(chave, ".json")
     txt = _caminho_cache(chave, ".txt")
     guardado = None
+    DE_COPIA_GUARDADA.set(False)
     if meta.exists() and txt.exists():
         url_g = json.loads(meta.read_text())["url"]
         texto_g = txt.read_text(encoding="utf-8")
         if conferir_cabecalho(texto_g, tipo, numero, ano) is not False:
             if time.time() - txt.stat().st_mtime < VALIDADE_TEXTO_S:
+                DE_COPIA_GUARDADA.set(True)
                 return url_g, texto_g
             guardado = url_g                    # vencido: tenta primeiro o endereço que já deu certo
     prazo = _relogio() + PRAZO_PLANALTO_S
